@@ -20,15 +20,25 @@ export function useSessions() {
   const seq = useRef(0);
   const applied = useRef(0);
   const timer = useRef(null);
+  // 한 번에 하나만 돈다: 도는 동안 온 요청(폴링·사건)은 끝난 뒤 한 번만 더 — 서버가 느릴 때 요청이 쌓이지 않게
+  const running = useRef(false);
+  const again = useRef(false);
 
   const load = useCallback(async () => {
-    const n = ++seq.current;
+    if (running.current) { again.current = true; return; }
+    running.current = true;
     try {
-      const [sessions, attention] = await Promise.all([api.sessions(), api.attention()]);
-      if (n < applied.current) return;   // 더 새 응답이 이미 들어왔다
-      applied.current = n;
-      setData((d) => ({ ...d, sessions, attention }));
-    } catch { /* 다음 차례에 다시 */ }
+      do {
+        again.current = false;
+        const n = ++seq.current;
+        // 둘 다 끝날 때까지 기다린다 (하나가 먼저 실패해도 다른 요청이 남은 채 잠금이 풀리지 않게)
+        const [s, a] = await Promise.allSettled([api.sessions(), api.attention()]);
+        if (s.status !== 'fulfilled' || a.status !== 'fulfilled') continue;   // 다음 차례에 다시
+        if (n < applied.current) continue;   // 더 새 응답이 이미 들어왔다
+        applied.current = n;
+        setData((d) => ({ ...d, sessions: s.value, attention: a.value }));
+      } while (again.current);
+    } finally { running.current = false; }
   }, []);
   const soon = useCallback(() => {
     clearTimeout(timer.current);

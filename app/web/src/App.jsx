@@ -23,26 +23,36 @@ import { Inspector } from './Inspector.jsx';
 const GraphView = lazy(() => import('./GraphView.jsx').then((m) => ({ default: m.GraphView })));
 const MapView = lazy(() => import('./MapView.jsx').then((m) => ({ default: m.MapView })));
 
-// 주소: #/ 데스크  #/dept/비서(데스크를 부서로 거름)  #/doc/W-261030-001  #/map  #/board  #/timeline  #/memory(기억 = 그래프 보기, #/graph도 됨)
+// 주소: #/ 데스크  #/dash 데스크의 대시보드 탭  #/dept/비서(데스크를 부서로 거름)  #/dept/비서/dash  #/doc/W-261030-001  #/map  #/board  #/timeline  #/memory(기억 = 그래프 보기, #/graph도 됨)
 //   #/overview  예전 개요 (남겨 둠)
 //   + ?p=W-261030-004  오른쪽 패널에 연 작업 (가운데 보기와 같이 뜬다)  ?p=cc:<세션 id>  작업 기록 전 바깥 세션(읽기 전용)
 //   ?p=inbox  결재함 · ?p=activity  PC 작업 (P0에선 그대로 둔다)
 function parseRoute() {
   const [path, query = ''] = location.hash.replace(/^#\/?/, '').split('?');
   const h = decodeURIComponent(path);
-  const panel = new URLSearchParams(query).get('p') || null;
+  const qs = new URLSearchParams(query);
+  const panel = qs.get('p') || null;
+  // 기록 화면의 날짜 거르기 #/timeline?date=2026-11-24
+  // 실제 달력 날짜만 (2026-02-31 같은 것은 거른다 — 코덱스 리뷰 #22)
+  const date = (() => {
+    const v = qs.get('date') ?? '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+    const d = new Date(`${v}T00:00`);
+    return !Number.isNaN(d.getTime()) && `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` === v ? v : null;
+  })();
   const [view0, ...rest] = h.split('/');
   const view = view0 === 'memory' ? 'graph' : view0;   // 기억 = 그래프 보기
   const arg = rest.join('/') || null;
   const r = view === 'doc' && arg ? { view: 'doc', name: arg }
-    : view === 'dept' && arg ? { view: 'desk', dept: arg }
+    : view === 'dash' ? { view: 'desk', tab: 'dash' }
+    : view === 'dept' && arg ? (arg.endsWith('/dash') ? { view: 'desk', dept: arg.slice(0, -5), tab: 'dash' } : { view: 'desk', dept: arg })
       : ['graph', 'board', 'timeline', 'map', 'calendar', 'overview'].includes(view) ? { view, dept: arg }
         : { view: 'desk' };
-  return { ...r, panel };
+  return { ...r, panel, ...(r.view === 'timeline' && date ? { date } : {}) };
 }
 const toHash = (r) => (r.view === 'doc' ? `#/doc/${encodeURIComponent(r.name)}`
   : ['graph', 'board', 'timeline', 'map', 'calendar', 'overview'].includes(r.view) ? `#/${r.view === 'graph' ? 'memory' : r.view}${r.dept ? `/${encodeURIComponent(r.dept)}` : ''}`
-    : r.dept ? `#/dept/${encodeURIComponent(r.dept)}` : '#/') + (r.panel ? `?p=${encodeURIComponent(r.panel)}` : '');
+    : r.dept ? `#/dept/${encodeURIComponent(r.dept)}${r.tab === 'dash' ? '/dash' : ''}` : r.tab === 'dash' ? '#/dash' : '#/') + (() => { const q = [r.view === 'timeline' && r.date && `date=${r.date}`, r.panel && `p=${encodeURIComponent(r.panel)}`].filter(Boolean).join('&'); return q ? `?${q}` : ''; })();
 
 const store = {
   get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
@@ -64,7 +74,13 @@ export function App() {
   const [tick, setTick] = useState(0);
   const [palette, setPalette] = useState(false);
   const [theme, setTheme] = useState(() => store.get('brain.theme', 'dark'));
-  const [sideOff, setSideOff] = useState(false);
+  // 사이드바 접기 — 이 브라우저에 기억 (접어도 왼쪽 아이콘 줄과 펼치기 버튼은 남는다)
+  const [sideOff, setSideOff0] = useState(() => { try { return localStorage.getItem('brain.sideOff') === '1'; } catch { return false; } });
+  const setSideOff = useCallback((f) => setSideOff0((v) => {
+    const n = typeof f === 'function' ? f(v) : f;
+    try { localStorage.setItem('brain.sideOff', n ? '1' : '0'); } catch { /* 없어도 됨 */ }
+    return n;
+  }), []);
   const [preview, setPreview] = useState(null);   // { name, x, y } — Ctrl+마우스 미리보기
   const [panelW, setPanelW] = useState(() => Number(store.get('brain.panel.w', 440)) || 440);
   useEffect(() => { store.set('brain.panel.w', String(panelW)); }, [panelW]);
@@ -119,33 +135,52 @@ export function App() {
     });
   }, [route, go]);
 
-  const refresh = useCallback(async () => {
+  // 한 번에 하나만 돈다: 도는 동안 온 요청은 끝난 뒤 한 번만 더 (서버가 느릴 때 요청이 쌓이지 않게)
+  //   지도(385KB)는 문서가 바뀌는 사건에만 다시 받고, 도구·세션 사건에는 상태만 받는다
+  const running = useRef(false);
+  const again = useRef(false);
+  const wantGraph = useRef(true);
+  const refresh = useCallback(async (withGraph = true) => {
+    if (withGraph) wantGraph.current = true;
+    if (running.current) { again.current = true; return; }
+    running.current = true;
     try {
-      const [s, g] = await Promise.all([api.state(), api.graph()]);
-      setLinkInfo(g.nodes);   // [[ID]] 링크에 문서 이름을 붙이려고 (그리기 전에)
-      setState(s); setGraph(g); setError(null);
-    } catch (e) { setError(e.message); }
+      do {
+        again.current = false;
+        const g0 = wantGraph.current;
+        wantGraph.current = false;
+        // 둘 다 끝날 때까지 기다린다 (하나가 먼저 실패해도 다른 요청이 남은 채 잠금이 풀리지 않게)
+        const [s, g] = await Promise.allSettled([api.state(), g0 ? api.graph() : Promise.resolve(null)]);
+        if (g.status === 'fulfilled' && g.value) { setLinkInfo(g.value.nodes); setGraph(g.value); }   // [[ID]] 링크에 문서 이름을 붙이려고 (그리기 전에)
+        else if (g0) wantGraph.current = true;
+        if (s.status === 'fulfilled') { setState(s.value); setError(g.status === 'rejected' ? g.reason.message : null); }
+        else setError(s.reason.message);
+      } while (again.current);
+    } finally { running.current = false; }
   }, []);
 
+  const GRAPH_EVENTS = useRef(new Set(['open', 'vault', 'task', 'decision', 'process']));
   const timer = useRef(null);
-  const soon = useCallback(() => {
+  const soonGraph = useRef(false);
+  const soon = useCallback((event) => {
+    if (!event || GRAPH_EVENTS.current.has(event)) soonGraph.current = true;
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => { refresh(); setTick((t) => t + 1); }, 220);
+    timer.current = setTimeout(() => { const g = soonGraph.current; soonGraph.current = false; refresh(g); setTick((t) => t + 1); }, 220);
   }, [refresh]);
 
   useEffect(() => {
     refresh();
     return subscribe((event, data) => {
-      if (event === 'open') { setConnected(true); soon(); return; }
+      if (event === 'open') { setConnected(true); soon('open'); return; }
       if (event === 'error') { setConnected(false); return; }
       if (event === 'text' || event === 'tool') {
         // tool 사건은 서버가 한국어 label(도구 이름)·now(지금 하는 일 한 줄)를 같이 준다
         setLive((l) => ({ ...l, [data.id]: [...(l[data.id] ?? []).slice(-30), { kind: event, text: data.text, name: data.name, label: data.label, now: data.now, at: Date.now() }] }));
-        if (event === 'tool') soon();
+        if (event === 'tool') soon('tool');
         return;
       }
       if (event === 'result') setLive((l) => { const { [data.id]: _, ...rest } = l; return rest; });
-      soon();
+      soon(event);
     });
   }, [refresh, soon]);
 
@@ -195,7 +230,7 @@ export function App() {
   return (
     <div className={`shell ${sideOff ? 'side-off' : ''} ${route.panel ? 'has-panel' : ''}`} style={{ '--panel-w': `${panelW}px` }}>
       <TopBar ctx={ctx} onSearch={() => setPalette(true)} />
-      <Sidebar ctx={ctx} onToggle={() => setSideOff((v) => !v)} />
+      <Sidebar ctx={ctx} collapsed={sideOff} onToggle={() => setSideOff((v) => !v)} />
       <main className="main">
         {/* 시냅스 망은 앱에 하나 — 탭을 옮겨도 같은 망, 같은 신호가 이어서 흐른다. 지도·기억은 자기 그림이 있어 숨김 */}
         <SynapseField depts={state?.depts ?? []} sessions={liveSessions(ctx.sessions ?? [])} off={route.view === 'map' || route.view === 'graph' || route.view === 'doc'} />
@@ -208,10 +243,10 @@ export function App() {
           <div className="scroll" key={`${route.view}:${route.name ?? dept ?? ''}`}>
             {route.view === 'doc' ? <DocPage name={route.name} ctx={ctx} />
               : route.view === 'board' ? <BoardView ctx={ctx} dept={dept} />
-                : route.view === 'timeline' ? <TimelineView ctx={ctx} dept={dept} />
+                : route.view === 'timeline' ? <TimelineView ctx={ctx} dept={dept} date={route.date ?? null} />
                 : route.view === 'calendar' ? <TaxCalendar ctx={ctx} />
                 : route.view === 'overview' ? <Overview ctx={ctx} dept={dept} />
-                : <Desk ctx={ctx} dept={dept} />}
+                : <Desk ctx={ctx} dept={dept} tab={route.tab ?? null} />}
           </div>
         )}
         <CommandBar ref={cmdRef} ctx={ctx} dept={dept} />

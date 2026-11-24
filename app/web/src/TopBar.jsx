@@ -67,6 +67,19 @@ function Kpi({ ctx }) {
     return <button className="kpi empty" onClick={(e) => ctx.pick('KPI', e)} title="vault/지표/KPI.md 에 목표를 적으면 여기에 떠요">목표 지표 정하기</button>;
   }
   const num = (v) => (typeof v === 'number' ? v.toLocaleString() : v);
+  // 자동 지표: KPI.md가 비었을 때 서버가 센 이번 주 숫자 — 지난 주와 나란히, 목표는 없다
+  if (metrics.every((m) => m.auto)) {
+    return (
+      <div className="kpi" onClick={(e) => ctx.pick('KPI', e)} role="button" tabIndex={0} title="자동 지표 — 이번 주(월요일부터)와 지난 주. vault/지표/KPI.md에 목표를 적으면 그것으로 바뀌어요">
+        {metrics.map((m) => (
+          <span key={m.name} className="kpi-item" title={`${m.hint} · 지난 주 ${num(m.prev)}${m.unit ?? ''}`}>
+            {m.name} <b>{num(m.current)}</b>{m.unit ?? ''}
+            <span style={{ color: 'var(--faint)', marginLeft: 4 }}>{m.current > m.prev ? '▲' : m.current < m.prev ? '▼' : '·'}{num(m.prev)}</span>
+          </span>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="kpi" onClick={(e) => ctx.pick('KPI', e)} role="button" tabIndex={0} title="목표 지표 (눌러서 보기)">
       {metrics.map((m) => {

@@ -18,7 +18,9 @@ process.stdin.on('end', () => {
   const timeout = WAIT[ev.hook_event_name] ?? 600;
   const req = http.request({
     host: '127.0.0.1', port: PORT, path: '/api/hooks', method: 'POST', timeout,
-    headers: { 'content-type': 'application/json', 'content-length': body.length, 'x-hook-pid': String(process.ppid), ...(process.env.BRAIN_TASK ? { 'x-brain-task': process.env.BRAIN_TASK } : {}) },
+    headers: { 'content-type': 'application/json', 'content-length': body.length, 'x-hook-pid': String(process.ppid), ...(process.env.BRAIN_TASK ? { 'x-brain-task': process.env.BRAIN_TASK } : {}),
+      // 어디서 띄운 세션인가 (claude-desktop · cli · sdk-ts …) — 다른 프로그램이 SDK로 띄운 세션은 작업 기록에서 뺀다
+      ...(process.env.CLAUDE_CODE_ENTRYPOINT ? { 'x-entrypoint': process.env.CLAUDE_CODE_ENTRYPOINT } : {}) },
   }, (res) => {
     const out = [];
     res.on('data', (c) => out.push(c));

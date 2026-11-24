@@ -55,7 +55,7 @@ test('parseRollout: 지침·환경 덩어리는 사람 말이 아니고, 턴 끝
   assert.equal(isExecCall({ originator: 'codex_exec' }), true);
 });
 
-test('사람이 연 코덱스 세션 = 작업 하나: 낱말로 배정, 턴 끝은 검수, 새 말은 실행중으로', async () => {
+test('사람이 연 코덱스 세션 = 작업 하나: 낱말로 배정, 턴 끝은 자동 완료, 새 말은 실행중으로', async () => {
   const root = vault();
   const store = createStore(root);
   const h = home();
@@ -69,7 +69,7 @@ test('사람이 연 코덱스 세션 = 작업 하나: 낱말로 배정, 턴 끝�
   assert.equal(t.dept, '기획실');
   assert.equal(t.unit, '신작게임');
   assert.equal(t.title, '위키 정리');
-  assert.equal(t.status, '검수');
+  assert.equal(t.status, '완료');
   assert.ok(isTracked(t));
   assert.equal(sessionOf(t), 's1');
   assert.match(store.readTask(t.id).body, /정리했습니다/);
@@ -83,10 +83,11 @@ test('사람이 연 코덱스 세션 = 작업 하나: 낱말로 배정, 턴 끝�
   t = store.readTask(t.id);
   assert.equal(t.data.status, '실행중');
   assert.match(t.body, /사람: 표도 하나 더/);
+  assert.doesNotMatch(t.body, /완료에서 다시 엶/);
   assert.equal(store.listTasks().length, 1);
 });
 
-test('일회성 호출(codex exec)은 날짜·폴더로 묶어 완료 기록 하나에 쌓는다', async () => {
+test('일회성 호출(codex exec)은 부른 세션을 못 찾으면 그날의 완료 기록 하나에 쌓는다', async () => {
   const root = vault();
   const store = createStore(root);
   const h = home();
@@ -97,13 +98,15 @@ test('일회성 호출(codex exec)은 날짜·폴더로 묶어 완료 기록 하
   write(h, 'e9', [meta('e9', 'C:\\Temp\\other', 'codex_exec'), user('2026-11-19T00:59:00Z', '코드 리뷰'), done('2026-11-19T00:59:30Z', '좋음')]);
   assert.deepEqual(await log.tick(), { sessions: 0, calls: 4, more: false });
   const tasks = store.listTasks();
-  assert.equal(tasks.length, 2);
-  const merge = tasks.find((t) => t.unit === '신작게임');
-  assert.equal(merge.status, '완료');
-  assert.ok(!isTracked(merge));
-  const body = store.readTask(merge.id).body;
-  assert.equal((body.match(/호출 \d\d:\d\d/g) ?? []).length, 3);
-  assert.match(body, /아이콘 1 그려줘/);
+  assert.equal(tasks.length, 1);
+  const [day] = tasks;
+  assert.equal(day.title, '코덱스 호출 · 11-19');
+  assert.equal(day.status, '완료');
+  assert.ok(!isTracked(day));
+  const body = store.readTask(day.id).body;
+  assert.equal((body.match(/호출 \d\d:\d\d/g) ?? []).length, 4);
+  assert.match(body, /ui · 아이콘 1 그려줘/);
+  assert.match(body, /other · 코드 리뷰/);
   assert.doesNotMatch(body, /image name/);
 });
 
@@ -150,4 +153,128 @@ test('live: 파일 수정 시각이 옛날이어도 기록 안의 마지막 시�
   const live = log.live();
   assert.deepEqual(live.map((s) => s.id), ['s1']);
   assert.equal(live[0].ended, false);
+});
+
+test('코덱스 기록: 나눠 덧붙여도 live()는 통째로 읽은 것과 같고, 한글이 조각 경계에 걸려도 같다 · 파일 읽기도 같다', async () => {
+  const { foldRollout, newRollout, parseRolloutFile } = await import('../lib/codex.mjs');
+  const root = vault();
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-'));
+  const day = path.join(h, 'sessions', '2026', '11', '19');
+  fs.mkdirSync(day, { recursive: true });
+  const file = path.join(day, 'rollout-2026-11-19T00-00-00-abc.jsonl');
+  const at = new Date().toISOString();
+  const rows = [meta('abc', 'C:/Work/Merge2', 'codex_desktop'), started(at), user(at, '첫 말 한글 '.repeat(50)), call(at, 'type C:\\Work\\x\\a.md'), done(at, '끝난 답 한글'), user(at, '두 번째 말')];
+  const text = rows.join('\n') + '\n';
+  const bytes = Buffer.from(text, 'utf8');
+  const log = createCodexLog({ store: createStore(root), home: h, stateFile: null });
+  const third = Math.floor(bytes.length / 3) + 1;   // 한글 중간에서 자른다
+  fs.writeFileSync(file, bytes.subarray(0, third));
+  log.live(30 * 60_000, 1e12);
+  fs.appendFileSync(file, bytes.subarray(third, third * 2));
+  log.live(30 * 60_000, 1e12);
+  fs.appendFileSync(file, bytes.subarray(third * 2));
+  const got = log.live(30 * 60_000, 1e12).find((s) => s.id === 'abc');
+  const want = parseRollout(text);
+  for (const k of ['id', 'cwd', 'prompts', 'last', 'ended', 'paths', 'calls']) assert.deepEqual(got[k], want[k], k);
+  assert.deepEqual(await parseRolloutFile(file), want);
+});
+
+test('코덱스 기록: 줄어든 파일은 처음부터 · 64MB 아래 긴 한 줄도 살린다 · 마지막 줄바꿈이 없어도 답에 넣는다 · 덜 읽은 큰 파일을 지우지 않는다', async () => {
+  const { parseRolloutFile } = await import('../lib/codex.mjs');
+  const root = vault();
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home2-'));
+  const day = path.join(h, 'sessions', '2026', '11', '19');
+  fs.mkdirSync(day, { recursive: true });
+  const at = new Date().toISOString();
+  const log = createCodexLog({ store: createStore(root), home: h, stateFile: null });
+  const get = (id) => log.live(30 * 60_000, 1e12).find((s) => s.id === id);
+  // 1) 마지막 줄바꿈 없음 → 답이 보이고, 뒤에 이어 붙어도 두 번 쌓이지 않는다
+  const f1 = path.join(day, 'rollout-a.jsonl');
+  fs.writeFileSync(f1, [meta('A', 'D:/x', 'codex_desktop'), user(at, '하나'), done(at, 'FINAL')].join('\n'));
+  assert.equal(get('A').last, 'FINAL');
+  fs.appendFileSync(f1, `\n${user(at, '둘')}\n`);
+  assert.deepEqual(get('A').prompts.map((p) => p.text), ['하나', '둘']);
+  // 2) 줄어든 파일 (다른 내용으로 교체) → 새 내용
+  fs.writeFileSync(f1, `${meta('B', 'D:/x', 'codex_desktop')}\n${user(at, '셋')}\n`);
+  assert.equal(get('B').prompts[0].text, '셋');
+  // 3) 13MB 한 줄
+  const f2 = path.join(day, 'rollout-c.jsonl');
+  const big = 'x'.repeat(13 * 1024 * 1024);
+  fs.writeFileSync(f2, `${meta('C', 'D:/x', 'codex_desktop')}\n${user(at, big)}\n`);
+  assert.equal((await parseRolloutFile(f2)).prompts.length, 1);
+  let c = get('C');
+  for (let i = 0; i < 5 && !c?.prompts.length; i++) c = get('C');
+  assert.equal(c.prompts.length, 1);
+  // 4) 앞부분은 나흘 전, 뒤는 지금인 큰 파일 — 한 번에 다 못 읽어도 지우지 않고 끝까지 따라간다
+  const f3 = path.join(day, 'rollout-d.jsonl');
+  const old = new Date(Date.now() - 4 * 86400_000).toISOString();
+  const pad = 'y'.repeat(4000);
+  const rows = [meta('D', 'D:/x', 'codex_desktop')];
+  for (let i = 0; i < 5000; i++) rows.push(user(old, `${i}${pad}`));
+  rows.push(user(at, '최신 말'));
+  fs.writeFileSync(f3, rows.join('\n') + '\n');
+  let d = null;
+  for (let i = 0; i < 10; i++) { d = get('D'); if (d?.prompts.at(-1)?.text === '최신 말') break; }
+  assert.equal(d.prompts.at(-1).text, '최신 말');
+  log.stop();
+});
+
+test('코덱스 기록(2차): 같은 offset까지 줄어든 교체를 알아채고, 마지막 줄만 최신인 큰 파일을 지우지 않는다 · stop 뒤에는 이어 읽지 않는다', async () => {
+  const root = vault();
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home3-'));
+  const day = path.join(h, 'sessions', '2026', '11', '19');
+  fs.mkdirSync(day, { recursive: true });
+  const at = new Date().toISOString();
+  const old = new Date(Date.now() - 4 * 86400_000).toISOString();
+  const keep = 3 * 86400_000;
+  const log = createCodexLog({ store: createStore(root), home: h, stateFile: null });
+  const get = (id) => log.live(1e12, keep).find((s) => s.id === id);
+  // N1: 20MB 파일을 16MB까지 읽은 뒤 정확히 그 크기의 새 파일로 바꿔도 새 내용
+  const f = path.join(day, 'rollout-n1.jsonl');
+  const pad = 'p'.repeat(4000);
+  const rows = [meta('OLD', 'D:/x', 'codex_desktop')];
+  for (let i = 0; i < 5000; i++) rows.push(user(old, `${i}${pad}`));
+  fs.writeFileSync(f, rows.join('\n') + '\n');
+  get('OLD');
+  const head = `${meta('NEW', 'D:/x', 'codex_desktop')}\n`;
+  const fill = 16 * 1024 * 1024 - Buffer.byteLength(head);
+  fs.writeFileSync(f, head + user(at, 'q'.repeat(fill - Buffer.byteLength(user(at, '')) - 1)) + '\n');
+  assert.equal(fs.statSync(f).size, 16 * 1024 * 1024);
+  let s = null;
+  for (let i = 0; i < 5 && s?.id !== 'NEW'; i++) s = log.live(1e12, keep).find((x) => x.id === 'NEW');
+  assert.equal(s?.id, 'NEW');
+  // N2: 앞은 나흘 전, 줄바꿈 없는 마지막 답만 지금 — 한 번 다 읽은 뒤에도 답이 남는다
+  const g = path.join(day, 'rollout-n2.jsonl');
+  const r2 = [meta('N2', 'D:/x', 'codex_desktop')];
+  for (let i = 0; i < 5000; i++) r2.push(user(old, `${i}${pad}`));
+  fs.writeFileSync(g, r2.join('\n') + '\n' + done(at, 'FINAL'));
+  let d = null;
+  for (let i = 0; i < 5 && d?.last !== 'FINAL'; i++) d = get('N2');
+  assert.equal(d.last, 'FINAL');
+  assert.equal(get('N2').last, 'FINAL');   // 다음 조회에서도 처음부터 다시 읽지 않는다
+  log.stop();
+});
+
+test('일회성 호출: 부른 Claude 세션을 찾으면 그 작업의 진행 로그에 한 줄로 붙고, 새 기록을 만들지 않는다', async () => {
+  const root = vault();
+  const store = createStore(root);
+  const h = home();
+  const mine = await store.createTask({ dept: '기획실', title: '와이어프레임 그리기', instruction: 'x', tags: ['바깥세션', 'cc-zz'] });
+  const owner = (s) => (s.cwd.includes('게임A') ? mine : null);
+  const log = createCodexLog({ store, home: h, stateFile: path.join(root, 'state.json'), owner, now: () => Date.parse('2026-11-19T01:00:00Z') });
+  write(h, 'a1', [meta('a1', 'C:\\Work\\게임A\\ui\\sheets', 'codex_exec'), user('2026-11-19T00:51:00Z', '시트 그려줘'), done('2026-11-19T00:51:30Z', 'ok')]);
+  write(h, 'a2', [meta('a2', 'C:\\Work\\게임A\\ui\\sheets_v2', 'codex_exec'), user('2026-11-19T00:52:00Z', '시트 다시'), done('2026-11-19T00:52:30Z', 'ok')]);
+  write(h, 'b1', [meta('b1', 'C:\\Temp\\x1', 'codex_exec'), user('2026-11-19T00:53:00Z', '리뷰'), done('2026-11-19T00:53:30Z', 'ok')]);
+  await log.tick();
+  const body = store.readTask(mine).body;
+  assert.match(body, /코덱스 호출 \d\d:\d\d · sheets · 시트 그려줘/);
+  assert.match(body, /sheets_v2 · 시트 다시/);
+  // 주인을 못 찾은 것만 날짜 기록으로
+  const rest = store.listTasks().filter((t) => t.id !== mine);
+  assert.equal(rest.length, 1);
+  assert.match(store.readTask(rest[0].id).body, /x1 · 리뷰/);
+  assert.doesNotMatch(store.readTask(rest[0].id).body, /시트/);
+  // 상태 파일을 잃고 다시 읽어도 두 번 붙이지 않는다
+  await createCodexLog({ store, home: h, stateFile: path.join(root, 'state-2.json'), owner }).tick();
+  assert.equal((store.readTask(mine).body.match(/시트 그려줘/g) ?? []).length, 1);
 });

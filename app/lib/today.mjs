@@ -35,7 +35,7 @@ function slotToday(rule, now) {
 
 // 바깥 일 한 줄: [출처] 제목 — 어디 · 마감 · 메모 (링크)
 // 같은 일을 알아보는 열쇠들: 모음이 준 id · 링크 · 출처+제목 — 모음이 id를 새로 붙여도 완료 처리가 이어지게
-const keysOf = (x) => [x.id, x.url && `u:${x.url}`, `t:${x.source ?? '기타'}:${tkey(x.title ?? '')}`].filter(Boolean).map(String);
+export const keysOf = (x) => [x.id, x.url && `u:${x.url}`, `t:${x.source ?? '기타'}:${tkey(x.title ?? '')}`].filter(Boolean).map(String);
 export const itemId = (x) => String(x.id ?? (x.url ? `u:${x.url}` : `t:${x.source ?? '기타'}:${tkey(x.title ?? '')}`));
 const extCard = (x, date) => {
   const due = dayOf(x.due);

@@ -6,8 +6,12 @@
 //   지시    → 작업 중이면 Stop에 decision:block + reason (턴을 끝내지 않고 그 지시로 이어 간다)
 //             쉬는 중이면 다음 UserPromptSubmit에 additionalContext로 붙인다
 // 문서: SessionStart에 그 폴더가 어느 부서·하위 항목·공정 일인지와 문서 경로를 알려 준다.
+// 기억 카드: 사람이 승인한 규칙 가운데 그 자리에 맞는 것을 SessionStart에 붙이고, 나중에 만진 경로로 자리가 새로 가려지면
+//   그때 처음 맞는 카드만 다음 사람 말에 붙인다. (11/24 전에는 두뇌가 띄운 세션에만 붙어, 일의 대부분인 바깥 세션은 카드를 몰랐다)
+// 작업 중 문서: 이 세션이 고친 문서(Write·Edit·Artifact)를 사람 말마다 한 줄로 알려, 지시가 다른 문서를 가리키면
+//   시작 전에 확인하게 한다. (11/03 볼륨초안 세션에 허브 문서 지시가 들어와 그대로 해 버린 일)
 import path from 'node:path';
-import { classify, makeRules } from './activity.mjs';
+import { classify, makeRules, place } from './activity.mjs';
 import { now as koNow, STATE } from './ko.mjs';
 
 const KEEP = 60;                 // 세션마다 최근 사건 수
@@ -25,6 +29,7 @@ function toolArg(input = {}) {
   if (input.url) return clip(input.url, 60);
   return '';
 }
+const EDIT_TOOLS = /^(Write|Edit|MultiEdit|NotebookEdit|Artifact)$/;
 const toolPaths = (input = {}) => [input.file_path, input.path, input.notebook_path, ...(String(input.command ?? '').match(/[A-Za-z]:[\\/][^"'`\n\r|<>*?;]+/g) ?? [])].filter(Boolean).map(String);
 
 export function createHooks({ store, emit = () => {}, now = () => Date.now() }) {
@@ -37,10 +42,27 @@ export function createHooks({ store, emit = () => {}, now = () => Date.now() }) 
     return [path.join(base, '규칙.md'), w.unit && path.join(base, '하위', `${w.unit}.md`), w.proc && path.join(base, '공정', `${w.proc}.md`)].filter(Boolean);
   };
 
+  // 그 자리(부서·하위)에 맞는 기억 카드 — 모두 대상인 카드 포함 (runner.memoryCards와 같은 규칙)
+  const cardsFor = (w) => (store.listCards?.() ?? [])
+    .filter((c) => c.status === '사용' && (!c.dept || c.dept === w.dept) && (!c.unit || c.unit === w.unit))
+    .slice(0, 40);
+  const cardText = (cards) => `[SYNAPSE BRAIN] 기억 카드 — 사용자가 정한 규칙이다. 반드시 지킨다:\n${cards.map((c) => `- ${c.rule}`).join('\n')}`;
+  // 아직 안 보낸 카드만 골라 보낸 것으로 적는다
+  const newCards = (s, w) => {
+    const fresh = cardsFor(w).filter((c) => !s.cards.has(c.id));
+    for (const c of fresh) s.cards.add(c.id);
+    return fresh;
+  };
+  const focusText = (s) => {
+    const recent = [...new Set(s.edits.slice().reverse())].slice(0, 3);
+    return `[SYNAPSE BRAIN] 이 세션에서 지금까지 고친 문서: ${recent.map((p) => `${path.basename(p)} (${p})`).join(' · ')}. `
+      + '이번 지시가 이 문서가 아니라 이름이 비슷한 다른 문서를 가리키는 것 같으면, 시작하기 전에 어느 문서 작업인지 사용자에게 한 번 확인한다.';
+  };
+
   const get = (id) => {
     let s = sessions.get(id);
     if (!s) {
-      s = { id, cwd: null, transcript: null, state: '쉬는중', startedAt: now(), lastAt: now(), tool: null, prompt: null, notice: null, events: [], paths: [], pending: { stop: false, messages: [] }, delivered: [], ended: false };
+      s = { id, cwd: null, transcript: null, state: '쉬는중', startedAt: now(), lastAt: now(), tool: null, prompt: null, notice: null, events: [], paths: [], edits: [], cards: new Set(), pending: { stop: false, messages: [] }, delivered: [], ended: false };
       sessions.set(id, s);
     }
     return s;
@@ -97,17 +119,25 @@ export function createHooks({ store, emit = () => {}, now = () => Date.now() }) 
         log(s, '시작', ev.source ?? '');
         const w = classify(rules(), [s.cwd].filter(Boolean));
         const docs = docsOf(w);
-        if (docs.length) {
-          out = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext:
-            `[SYNAPSE BRAIN] 이 폴더의 일은 ${[w.dept, w.unit, w.proc && `공정 ${w.proc}`].filter(Boolean).join(' / ')} 소관이다. 일하는 방식·단계는 다음 문서를 따른다(필요할 때 읽는다): ${docs.join(' · ')}. 이 세션은 관제 화면 지도에 '바깥 세션'으로 보인다.` } };
-        }
+        const parts = [];
+        if (docs.length) parts.push(`[SYNAPSE BRAIN] 이 폴더의 일은 ${[w.dept, w.unit, w.proc && `공정 ${w.proc}`].filter(Boolean).join(' / ')} 소관이다. 일하는 방식·단계는 다음 문서를 따른다(필요할 때 읽는다): ${docs.join(' · ')}. 이 세션은 관제 화면 지도에 '바깥 세션'으로 보인다.`);
+        const cards = newCards(s, w);
+        if (cards.length) parts.push(cardText(cards));
+        if (parts.length) out = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } };
         break;
       }
       case 'UserPromptSubmit': {
         s.state = '작업중'; s.notice = null; s.prompt = clip(ev.prompt, 200);
         log(s, '사람', ev.prompt);
+        const parts = [];
         const m = takeMessages(s);
-        if (m) { out = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: fromBrain(m) } }; log(s, '전달', m); }
+        if (m) { parts.push(fromBrain(m)); log(s, '전달', m); }
+        // 임시 폴더에서 연 세션도 만진 경로로 자리가 가려지면 그 자리 카드를 그때 붙인다
+        // 자리는 작업 기록과 같은 기준(연 폴더가 먼저, 못 가리면 만진 경로) — 남의 부서 문서를 한 번 읽었다고 그 부서 카드가 붙지 않게 (코덱스 리뷰 #9)
+        const cards = newCards(s, place(rules(), s.cwd, s.paths));
+        if (cards.length) parts.push(cardText(cards));
+        if (s.edits.length) parts.push(focusText(s));
+        if (parts.length) out = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: parts.join('\n\n') } };
         break;
       }
       case 'PreToolUse': {
@@ -130,6 +160,12 @@ export function createHooks({ store, emit = () => {}, now = () => Date.now() }) 
       case 'PostToolUseFailure':
         s.state = '작업중';
         if (ev.hook_event_name === 'PostToolUseFailure') log(s, '실패', ev.tool_name ?? '');
+        // 고친 문서·게시는 도구가 성공한 뒤에만 적는다 (실패·거부된 편집을 "고쳤다"고 안내하지 않게 — 코덱스 리뷰 #21)
+        else if (EDIT_TOOLS.test(ev.tool_name ?? '') && ev.tool_input?.file_path) {
+          s.edits.push(String(ev.tool_input.file_path));
+          if (s.edits.length > 20) s.edits.splice(0, s.edits.length - 20);
+          if (ev.tool_name === 'Artifact') log(s, '게시', path.basename(String(ev.tool_input.file_path)));
+        }
         break;
       case 'Notification': {
         const kind = ev.notification_type ?? '';
@@ -200,7 +236,7 @@ export function createHooks({ store, emit = () => {}, now = () => Date.now() }) 
   const view = (s) => {
     recheck(s);
     return {
-      id: s.id, cwd: s.cwd, transcript: s.transcript, state: s.state, stateLabel: STATE[s.state] ?? s.state,
+      id: s.id, cwd: s.cwd, transcript: s.transcript, state: s.state, stateLabel: STATE[s.state] ?? s.state, startedAt: new Date(s.startedAt).toISOString(),
       now: koNow(s.tool, s.state), lastAt: new Date(s.lastAt).toISOString(), tool: s.tool, prompt: s.prompt, notice: s.notice,
       lastText: s.lastText ?? null, lastAnswer: s.lastAnswer ?? null, lastAnswerAt: s.lastAnswerAt ?? null,
       events: s.events.slice(-20), paths: s.paths.slice(-20), ended: s.ended,

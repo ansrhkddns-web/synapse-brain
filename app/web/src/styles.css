@@ -98,8 +98,9 @@ a { color: inherit; }
 /* ── 틀 ─────────────────────────────────────────── */
 .shell { display: grid; grid-template-rows: var(--top-h) minmax(0, 1fr) var(--sb-h); grid-template-columns: var(--side-w) minmax(0, 1fr); height: 100%; }
 .shell > .topbar, .shell > .statusbar { grid-column: 1 / -1; }
-.shell.side-off { grid-template-columns: 0 minmax(0, 1fr); }
-.shell.side-off .side { visibility: hidden; }
+.shell.side-off { grid-template-columns: 44px minmax(0, 1fr); }   /* 접어도 왼쪽 아이콘 줄(44px)은 남긴다 — 펼치기 버튼이 거기 있다 */
+.shell.side-off .side-col { display: none; }
+.rail-grow { flex: 1; }
 
 /* ── 상단 ───────────────────────────────────────── */
 .topbar { display: flex; align-items: center; gap: 12px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--bg); position: relative; z-index: 20; }
@@ -680,7 +681,7 @@ button.card:hover { border-color: var(--line-3); background: var(--surface-2); }
 
 /* ── 7-1 작업대: 오른쪽 패널 (가운데 보기와 늘 같이) ── */
 .shell.has-panel { grid-template-columns: var(--side-w) minmax(0, 1fr) var(--panel-w, 440px); }
-.shell.has-panel.side-off { grid-template-columns: 0 minmax(0, 1fr) var(--panel-w, 440px); }
+.shell.has-panel.side-off { grid-template-columns: 44px minmax(0, 1fr) var(--panel-w, 440px); }
 .inspector { position: relative; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--bg); }
 .insp-grip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; }
 .insp-grip:hover { background: linear-gradient(90deg, transparent 2px, var(--acc-line) 2px, var(--acc-line) 3px, transparent 3px); }

@@ -91,7 +91,7 @@ function Props({ d, task, ctx, pending }) {
   const rows = [];
   if (task) rows.push(['상태', <StatusTag key="s" task={task} pending={pending} />]);
   else if (d.status) rows.push(['상태', <span key="s" className={`tag ${d.status === '대기' ? 'warn' : ''}`}>{d.status}</span>]);
-  if (d.dept) rows.push(['부서', <DeptTag key="d" name={d.dept} color={ctx.deptColor[d.dept]} />]);
+  if (d.dept) rows.push(['부서', task ? <DeptPicker key="d" task={task} d={d} ctx={ctx} /> : <DeptTag key="d" name={d.dept} color={ctx.deptColor[d.dept]} />]);
   if (d.kind) rows.push(['종류', <span key="k" className="tag">{d.kind}</span>]);
   if (task && scheduleText(task)) rows.push(['예약', <span key="sc" className="tag num">{scheduleText(task)}</span>]);
   if (d.last_run) rows.push(['마지막 실행', <span key="lr" className="mono">{d.last_run.replace('T', ' ')}</span>]);
@@ -102,6 +102,37 @@ function Props({ d, task, ctx, pending }) {
   if (d.session) rows.push(['세션', <span key="se" className="mono faint">{String(d.session).slice(0, 8)}…</span>]);
   if (!rows.length) return null;
   return <div className="props">{rows.map(([k, v]) => [<div key={`${k}k`} className="pk">{k}</div>, <div key={`${k}v`} className="pv">{v}</div>])}</div>;
+}
+
+// 부서·하위 항목 옮기기: 자동 배정이 잘못 고른 것을 바로잡는다 (옮기면 자동 배정이 다시 손대지 않음)
+//   자동 배정이 못 가려 비정규직에 둔 작업은 "부서 미정"으로 알린다
+function DeptPicker({ task, d, ctx }) {
+  const [busy, setBusy] = useState(false);
+  const depts = ctx.state?.depts ?? [];
+  const units = ctx.state?.units ?? [];
+  const value = `${d.dept}|${d.unit ?? ''}`;
+  const unsure = d.dept === '비정규직' && !d.unit && (d.tags ?? task.tags ?? []).includes('자동배정');
+  const change = async (e) => {
+    const [dept, unit] = e.target.value.split('|');
+    setBusy(true);
+    try { await api.moveDept(task.id, dept, unit || null); ctx.refresh(); } catch (err) { alert(err.message); } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <span className="chipsel" style={{ height: 26 }} title="부서·하위 항목 옮기기">
+        <span className="dot" style={{ '--c': ctx.deptColor[d.dept] }} />
+        <select value={value} onChange={change} disabled={busy} aria-label="부서 옮기기">
+          {depts.map((x) => [
+            <option key={x.name} value={`${x.name}|`}>{x.name}</option>,
+            ...units.filter((u) => u.dept === x.name && !u.generated).map((u) => <option key={`${x.name}/${u.name}`} value={`${x.name}|${u.name}`}>{x.name} / {u.name}</option>),
+          ])}
+          {!depts.some((x) => x.name === d.dept) && <option value={value}>{d.dept}{d.unit ? ` / ${d.unit}` : ''}</option>}
+          {d.unit && !units.some((u) => u.dept === d.dept && u.name === d.unit) && <option value={value}>{d.dept} / {d.unit}</option>}
+        </select>
+      </span>
+      {unsure && <span className="tag warn" title="폴더·말로 부서를 가리지 못해 비정규직에 뒀어요">부서 미정 — 골라 주세요</span>}
+    </>
+  );
 }
 
 // 끝난 일 다시 열기: 이유를 물어 검수 판정으로 남긴다 (취소하면 열지 않음)

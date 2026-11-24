@@ -30,8 +30,9 @@ export function progressOf(b, { now, beat, startedAt, hist = [] }) {
   return { done, total, unit: b.unit ?? null, pct, rate, eta: eta == null ? null : Math.round(eta) };
 }
 
-export function readBeat(file, now = Date.now(), hist = []) {
-  const b = load(file);
+// loaded: 이미 읽어 둔 내용 (같은 파일을 두 번 읽지 않게)
+export function readBeat(file, now = Date.now(), hist = [], loaded = undefined) {
+  const b = loaded === undefined ? load(file) : loaded;
   if (!b) return null;
   const beat = Date.parse(b.beat);
   if (!Number.isFinite(beat) || now - beat > STALE_MS || b.finished) return null;
@@ -48,8 +49,7 @@ export function createExternal({ dir, emit = () => {}, poll = POLL_MS, now = () 
   const fileOf = (id) => path.join(dir, `${id}.json`);
   const seen = new Map();   // id → 마지막으로 알린 상태 (바뀔 때만 화면에 알린다)
   const hist = new Map();   // id → [[시각, done], …] 빠르기 계산용
-  const sample = (id) => {
-    const b = load(fileOf(id));
+  const sample = (id, b) => {
     const d = num(b?.done), t = Date.parse(b?.beat);
     if (d == null || !Number.isFinite(t)) return;
     const h = hist.get(id) ?? hist.set(id, []).get(id);
@@ -58,7 +58,20 @@ export function createExternal({ dir, emit = () => {}, poll = POLL_MS, now = () 
     h.push([t, d]);
     while (h.length && now() - h[0][0] > RATE_WINDOW * 2) h.shift();
   };
-  const read = (id) => { sample(id); return readBeat(fileOf(id), now(), hist.get(id) ?? []); };
+  const read = (id) => { const b = load(fileOf(id)); sample(id, b); return readBeat(fileOf(id), now(), hist.get(id) ?? [], b); };
+  // 신호 파일이 있는 작업 id 목록 — 폴더 수정 시각이 바뀔 때만 다시 읽는다.
+  //   /api/state는 작업마다 runtime(id)를 부르는데, 신호 파일은 거의 없다. 예전엔 작업 수만큼 동기 파일 열기가 실패했고,
+  //   디스크가 바쁜 때(11/21 새벽) 그게 쌓여 상태 조립이 8~17초 멈췄다. 이제 폴더 stat 한 번 + 있는 파일만 읽는다.
+  // 폴더 목록은 0.25초에 한 번까지 다시 읽는다 — 작업 수만큼 부르는 /api/state 한 번에 파일 접근이 작업 수만큼 쌓이지 않게 (코덱스 리뷰 #5).
+  //   폴더 수정 시각으로 바뀜을 알아채던 것은 윈도우에서 폴더 시각이 늦게 바뀌는 때가 있어 새 신호 파일을 놓쳤다 — 목록을 직접 읽는다
+  let present = new Set(), checkedAt = -1;
+  const listing = () => {
+    const t0 = now();
+    if (checkedAt >= 0 && t0 - checkedAt < 250) return present;
+    checkedAt = t0;
+    try { present = new Set(fs.readdirSync(dir).filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5))); } catch { present = new Set(); }
+    return present;
+  };
 
   const scan = () => {
     let names = [];
@@ -78,7 +91,7 @@ export function createExternal({ dir, emit = () => {}, poll = POLL_MS, now = () 
   timer?.unref?.();
 
   return {
-    runtime: (id) => read(id),
+    runtime: (id) => (listing().has(id) ? read(id) : null),
     // 중지 요청: 바깥 일이 알려 준 멈춤 파일을 만든다 (지금 단계가 끝나면 스스로 멈춘다)
     stop: (id) => {
       const r = readBeat(fileOf(id));

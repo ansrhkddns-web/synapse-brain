@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createStore } from '../lib/store.mjs';
-import { createWorklog, isTracked, sessionOf } from '../lib/worklog.mjs';
+import { createWorklog, isTracked, sessionOf, turnEndStatus, entrypointOf } from '../lib/worklog.mjs';
 
 // 경로는 / 로 쓴다 (activity의 norm이 \ 로 맞춘다)
 function vault() {
@@ -21,7 +21,7 @@ function vault() {
   return root;
 }
 
-test('세션 하나 = 작업 하나, 폴더로 부서 배정, 턴 끝은 검수', async () => {
+test('세션 하나 = 작업 하나, 폴더로 부서 배정, 턴 끝은 자동 완료', async () => {
   const store = createStore(vault());
   const wl = createWorklog({ store });
   const s = { cwd: 'C:/Work/게임A', paths: [] };
@@ -34,10 +34,13 @@ test('세션 하나 = 작업 하나, 폴더로 부서 배정, 턴 끝은 검수'
   assert.equal(sessionOf(t), 'abc');
   await wl.track({ session_id: 'abc', hook_event_name: 'Stop', last_assistant_message: '게시했습니다' }, s);
   t = store.readTask(id);
-  assert.equal(t.data.status, '검수');
+  assert.equal(t.data.status, '완료');
   assert.match(t.body, /게시했습니다/);
+  assert.match(t.body, /→ 자동 완료/);
   assert.equal(await wl.track({ session_id: 'abc', hook_event_name: 'UserPromptSubmit', prompt: '하나 더' }, s), id);
   assert.equal(store.readTask(id).data.status, '실행중');
+  // 저절로 완료된 것을 다시 여는 건 "다시 엶"으로 적지 않는다
+  assert.doesNotMatch(store.readTask(id).body, /완료에서 다시 엶/);
   assert.equal(store.listTasks().length, 1);
 });
 
@@ -127,16 +130,75 @@ test('Stop이 막혀(관제 화면 지시로 이어 감) 끝나지 않은 턴은
   await wl.track({ session_id: 'blk', hook_event_name: 'Stop', last_assistant_message: '중간' }, s, { blocked: true });
   assert.equal(store.readTask(id).data.status, '실행중');
   await wl.track({ session_id: 'blk', hook_event_name: 'Stop', last_assistant_message: '끝' }, s);
-  assert.equal(store.readTask(id).data.status, '검수');
+  assert.equal(store.readTask(id).data.status, '완료');
 });
 
-test('사람 말 없이 시작된 턴도 도구를 쓰면 검수에서 실행중으로', async () => {
+test('사람 말 없이 시작된 턴도 도구를 쓰면 자동 완료에서 실행중으로 (서버를 다시 켜도)', async () => {
   const store = createStore(vault());
   const wl = createWorklog({ store });
   const s = { cwd: 'C:/Work/게임A', paths: [] };
   const id = await wl.track({ session_id: 'bg', hook_event_name: 'UserPromptSubmit', prompt: '시작' }, s);
   await wl.track({ session_id: 'bg', hook_event_name: 'Stop', last_assistant_message: '끝' }, s);
-  assert.equal(store.readTask(id).data.status, '검수');
-  await wl.track({ session_id: 'bg', hook_event_name: 'PreToolUse', tool_name: 'Read' }, s);
+  assert.equal(store.readTask(id).data.status, '완료');
+  const wl2 = createWorklog({ store });   // 다시 켠 서버 — 메모리 표시 없이 진행 로그로 안다
+  await wl2.track({ session_id: 'bg', hook_event_name: 'PreToolUse', tool_name: 'Read' }, s);
   assert.equal(store.readTask(id).data.status, '실행중');
+});
+
+test('사람이 완료한 작업은 늦게 온 턴 끝이 되돌리지 않고, 도구 사용으로도 다시 열리지 않는다', async () => {
+  const store = createStore(vault());
+  const wl = createWorklog({ store });
+  const s = { cwd: 'C:/Work/게임A', paths: [] };
+  const id = await wl.track({ session_id: 'hm', hook_event_name: 'UserPromptSubmit', prompt: '시작' }, s);
+  await store.patchTask(id, { status: '취소' });
+  await wl.track({ session_id: 'hm', hook_event_name: 'Stop', last_assistant_message: '끝' }, s);
+  assert.equal(store.readTask(id).data.status, '취소');
+  await wl.track({ session_id: 'hm', hook_event_name: 'PreToolUse', tool_name: 'Read' }, s);
+  assert.equal(store.readTask(id).data.status, '취소');
+});
+
+test('마지막 답에 아티팩트 링크가 있으면 검수로 올린다', async () => {
+  assert.equal(turnEndStatus('게시했습니다 https://claude.ai/code/artifact/abc-123'), '검수');
+  assert.equal(turnEndStatus('여기 https://claude.ai/artifact/xyz'), '검수');
+  assert.equal(turnEndStatus('고쳤습니다'), '완료');
+  const store = createStore(vault());
+  const wl = createWorklog({ store });
+  const s = { cwd: 'C:/Work/게임A', paths: [] };
+  const id = await wl.track({ session_id: 'art', hook_event_name: 'UserPromptSubmit', prompt: '게시' }, s);
+  await wl.track({ session_id: 'art', hook_event_name: 'Stop', last_assistant_message: '링크: https://claude.ai/code/artifact/9f' }, s);
+  assert.equal(store.readTask(id).data.status, '검수');
+});
+
+test('다른 프로그램이 SDK로 띄운 세션(entrypoint sdk-*)은 기록하지 않는다', async () => {
+  const root = vault();
+  const store = createStore(root);
+  const wl = createWorklog({ store });
+  assert.equal(await wl.track({ session_id: 'sdk1', hook_event_name: 'UserPromptSubmit', prompt: 'Reply with exactly: OK' }, { cwd: 'C:/Work' }, { entry: 'sdk-ts' }), null);
+  // 같은 세션의 다음 사건도 계속 뺀다
+  assert.equal(await wl.track({ session_id: 'sdk1', hook_event_name: 'Stop', last_assistant_message: 'OK' }, { cwd: 'C:/Work' }), null);
+  // 헤더가 없어도 대화 기록 첫머리의 entrypoint로 안다
+  const tr = path.join(root, 't.jsonl');
+  fs.writeFileSync(tr, JSON.stringify({ type: 'user', entrypoint: 'sdk-cli', message: { content: 'hi' } }) + '\n');
+  assert.equal(entrypointOf(tr), 'sdk-cli');
+  assert.equal(await wl.track({ session_id: 'sdk2', hook_event_name: 'UserPromptSubmit', prompt: 'hi', transcript_path: tr }, { cwd: 'C:/Work' }), null);
+  // 앱·터미널에서 연 세션은 기록한다
+  assert.ok(await wl.track({ session_id: 'app1', hook_event_name: 'UserPromptSubmit', prompt: '일하자' }, { cwd: 'C:/Work' }, { entry: 'claude-desktop' }));
+  assert.equal(store.listTasks().length, 1);
+});
+
+test('코덱스 리뷰 #4: 저절로 완료된 뒤 사람이 완료를 확정하면 도구 사용·턴 끝이 되돌리지 않는다', async () => {
+  const store = createStore(vault());
+  const wl = createWorklog({ store });
+  const s = { cwd: 'C:/Work/게임A', paths: [] };
+  const id = await wl.track({ session_id: 'h4', hook_event_name: 'UserPromptSubmit', prompt: '시작' }, s);
+  await wl.track({ session_id: 'h4', hook_event_name: 'Stop', last_assistant_message: '끝' }, s);
+  assert.equal(store.readTask(id).data.status, '완료');
+  // 화면에서 사람이 완료 확정 (서버 setStatus가 남기는 줄)
+  await store.patchTask(id, { status: '완료' });
+  await store.appendLog(id, '사용자가 상태 변경 → 완료');
+  await wl.track({ session_id: 'h4', hook_event_name: 'PreToolUse', tool_name: 'Read' }, s);
+  assert.equal(store.readTask(id).data.status, '완료');
+  await wl.track({ session_id: 'h4', hook_event_name: 'Stop', last_assistant_message: '늦은 답' }, s);
+  assert.equal(store.readTask(id).data.status, '완료');
+  assert.match(store.readTask(id).body, /턴 끝 \(완료 뒤 — 상태 그대로\)/);
 });

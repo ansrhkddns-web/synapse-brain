@@ -70,20 +70,43 @@ function walk(dir, out = []) {
   return out;
 }
 
-export function loadVault(root) {
-  const files = walk(root).map((abs) => {
-    const rel = path.relative(root, abs).split(path.sep).join('/');
-    const file = { abs, rel, name: path.basename(abs, '.md'), data: null, body: '', parseError: null };
-    const fm = splitFrontmatter(fs.readFileSync(abs, 'utf8'));
-    if (!fm) return file;
-    try {
-      file.data = parseYaml(fm.yaml) ?? {};
-      file.body = fm.body;
-    } catch (e) {
-      file.parseError = e.message.split('\n')[0];
+// 보관함 파일 하나 (loadVault와 store의 부분 갱신이 같은 함수를 쓴다)
+export function parseVaultFile(abs, rel, text) {
+  // bytes: 지도 색인이 파일마다 stat하지 않게 읽은 글로 크기를 잰다
+  const file = { abs, rel, name: path.basename(abs, '.md'), data: null, body: '', parseError: null, bytes: Buffer.byteLength(text) };
+  const fm = splitFrontmatter(text);
+  if (!fm) return file;
+  try {
+    file.data = parseYaml(fm.yaml) ?? {};
+    file.body = fm.body;
+  } catch (e) {
+    file.parseError = e.message.split('\n')[0];
+  }
+  return file;
+}
+
+// 비동기판: 디스크가 바빠도 서버를 막지 않는다 (파일 하나마다 양보). 순서는 loadVault와 같다
+export async function loadVaultAsync(root) {
+  const out = [];
+  async function walkAsync(dir) {
+    const ents = await fs.promises.readdir(dir, { withFileTypes: true });
+    for (const ent of ents) {
+      if (ent.name.startsWith('.')) continue;
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) await walkAsync(p);
+      else if (ent.name.endsWith('.md')) out.push(p);
     }
-    return file;
-  });
+  }
+  await walkAsync(root);
+  const files = [];
+  for (const abs of out) {
+    files.push(parseVaultFile(abs, path.relative(root, abs).split(path.sep).join('/'), await fs.promises.readFile(abs, 'utf8')));
+  }
+  return { root, files };
+}
+
+export function loadVault(root) {
+  const files = walk(root).map((abs) => parseVaultFile(abs, path.relative(root, abs).split(path.sep).join('/'), fs.readFileSync(abs, 'utf8')));
   return { root, files };
 }
 

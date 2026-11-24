@@ -20,6 +20,7 @@ Agent SDK가 쓰는 Claude Code에 로그인한다(브라우저가 열림). 데�
 | `scripts\autostart.ps1 install` / `remove` / `status` | 로그인 때 서버 자동 시작 등록·해제·상태 (작업 스케줄러 `AI-Brain-Server`, 로그 `logs/`) |
 | `desktop\SYNAPSE BRAIN.exe` | 윈도우 프로그램 — 자기 창 안에 화면(WebView2). 창을 닫으면 트레이로 숨고 서버는 계속, 트레이 오른쪽 클릭으로 서버 켜기·끄기·다시 시작·자동 시작·종료. 코드 `desktop\BrainApp\` (.NET 10 WinForms), 다시 만들기: `desktop\build.ps1` (바탕화면·시작 메뉴 바로가기도). 켜고 끄기는 `scripts\brain-ctl.ps1 start\|stop\|auto-on\|auto-off\|status` |
 | `node server.mjs --no-schedule` | 예약 실행기 없이 서버만 (화면 확인용) |
+| `node scripts/tokens-backfill.mjs [--since] [--until] [--dry-run]` | 지난 대화 기록(서브에이전트 포함)에서 날마다 토큰 합계를 `app/data/dash/tokens-daily.json`에 채움 (기존 값보다 클 때만, 낮은 우선순위) |
 | `node scripts/smoke-sdk.mjs <빈 폴더>` | SDK 로그인·도구 호출 시험 (실제 호출, 비용 조금) |
 
 ## 설치에 대해
@@ -43,14 +44,16 @@ Agent SDK가 쓰는 Claude Code에 로그인한다(브라우저가 열림). 데�
 | `lib/schedule.mjs`, `lib/scheduler.mjs` | 예약 형식 읽기·때 계산, 30초마다 대기예약 작업 실행 |
 | `lib/external.mjs` | 바깥에서 도는 일(두뇌가 띄우지 않은 Claude Code 세션의 녹음·렌더 등). `external/<작업 id>.json` 신호가 10분 안이면 화면에 "작업 중"(바깥 작업), 1분 넘게 조용하면 "멈춤 의심" |
 | `lib/taxcal.mjs`, `web/src/TaxCalendar.jsx` | 세무달력(경영지원실 / 재경부, 지도의 경영지원실 → 재경부 아래 세무달력 카드 → #/calendar): 경영지원실 workdir의 `<회사>재경부세무달력.yaml` 반복 규칙(매월·말일·매년·날짜)을 날짜로 펼치고 토·일·공휴일이면 다음 평일로. 회사 유형·지급 여부·분류로 거르고, 날짜를 누르면 할 일·어디서·준비할 것·근거, "제출함"은 같은 폴더 `세무달력_완료.json` |
+| `lib/dash.mjs`, `lib/tokenlog.mjs`, `web/src/Dashboard.jsx`, `web/src/charts.jsx` | 데스크 대시보드(#/dash, 부서는 #/dept/<부서>/dash): 요약 계기·활동 잔디·일별 처리량·일의 종류·처리 방식·하루 리듬·열린 일의 나이·해야 할 일·기록·이정표·토큰 연료계·일정 소화·배움→스킬·작업 장부. 진행 로그 사건(사람 말·턴 끝·코덱스 호출)을 `store.files()`에서 세고 보관함이 바뀔 때만 다시 계산. 하루 토큰 합계는 `app/data/dash/tokens-daily.json`(10분마다, `--no-tokenlog`로 끔). 사건 장부 `lib/eventlog.mjs`: 진행 로그 줄이 쓰일 때 정확한 날짜를 `app/data/dash/events-YYYY-MM.jsonl`에 남기고 대시보드가 그 날짜를 쓴다(그 전 줄은 추정). 기획·구현 기록 `docs/데스크대시보드/` |
+| `lib/autokpi.mjs` | 자동 지표: `지표/KPI.md`에 목표가 없으면 상단 바에 이번 주(한국 시간 월요일부터)·지난 주 숫자 — 끝낸 일(코덱스 호출 묶음 제외)·일정 처리(일정비서 완료·스킵)·스킬 반영(배움→스킬 결정에서 만들기). 화면 너비 1200px 아래에선 숨김 |
 | `lib/checks.mjs` | 문서 대조: 공정 `steps.<단계>.check`(끝났다는 표시 경로, `{slug}`·`{workdir}`·`*`, 끝이 `\`면 비어 있지 않은 폴더)가 실제로 있는지 — 문서의 지금 단계보다 앞선 산출물(`ahead`)·지난 단계인데 없는 것(`missing`). `/api/state`의 공정마다 `verify` |
-| `lib/tokens.mjs` | Claude 사용량(ccusage 방식): 대화 기록의 usage를 응답 id로 한 번만 세어 오늘·최근 5시간·세션별·모델별 토큰. 커진 만큼만 이어 읽는다 |
+| `lib/tokens.mjs` | Claude 사용량(ccusage 방식): 대화 기록(오늘 바뀐 세션의 서브에이전트 기록 포함)의 usage를 응답 id로 한 번만 세어 오늘·최근 5시간·세션별·모델별 토큰. 커진 만큼만 이어 읽는다 |
 | `lib/notify.mjs` | 알림: 15초마다 확인할 것(결정·공정 승인/실패·검수·멈춤 의심·입력 대기)을 비교해 새로 생긴 것만 윈도우 알림, `app/notify.json`에 `ntfy` 주소를 넣으면 휴대폰(ntfy 앱)으로도. 실제 서버(`node server.mjs`)일 때만 켜짐, `--no-notify`로 끔 |
 | `lib/pipeline.mjs` | 공정 실행기: 공정 문서 `steps`의 단계를 하나씩 — `do`는 그 부서 앞 작업을 만들어 두뇌 세션이, `cmd`는 작업 폴더에서 낮은 우선순위로. `gate`면 끝난 뒤 승인 대기, `auto`면 다음 단계를 바로. 그룹(렌더·LLM·업로드)마다 동시 1개, 나머지는 대기열. 상태(`phase`·`run`·`stage`)를 공정 문서에 적어 서버를 다시 켜도 이어진다 |
-| `lib/hooks.mjs`, `scripts/hook.mjs` | Claude Code 훅 받기: 전역 훅이 사건(시작·사람 말·도구·알림·턴 끝·종료)을 `POST /api/hooks`로 보내면 세션 상태(작업중·입력대기·쉬는중·끝남)를 바로 알고, 답으로 **멈추기**(다음 도구 전 `continue:false`)·**지시 잇기**(Stop에 `decision:block`, 쉬는 중이면 다음 턴에 붙임)를 한다. 세션 시작 때 그 폴더의 부서·하위·공정 문서 경로를 알려 준다. 서버가 꺼져 있으면 훅은 아무것도 안 한다 |
+| `lib/hooks.mjs`, `scripts/hook.mjs` | Claude Code 훅 받기: 전역 훅이 사건(시작·사람 말·도구·알림·턴 끝·종료)을 `POST /api/hooks`로 보내면 세션 상태(작업중·입력대기·쉬는중·끝남)를 바로 알고, 답으로 **멈추기**(다음 도구 전 `continue:false`)·**지시 잇기**(Stop에 `decision:block`, 쉬는 중이면 다음 턴에 붙임)를 한다. 세션 시작 때 그 폴더의 부서·하위·공정 문서 경로를 알려 준다. 그 자리에 맞는 기억 카드도 붙이고(만진 경로로 자리가 나중에 가려지면 그때 처음 맞는 카드만), 사람 말마다 이 세션이 고친 문서(Write·Edit·Artifact)를 알려 지시가 다른 문서를 가리키면 먼저 확인하게 한다. 서버가 꺼져 있으면 훅은 아무것도 안 한다 |
 | `scripts/beat.mjs`, `scripts/brainbeat.py` | 바깥 일 신호 남기기 (Node CLI / 파이썬). `done`·`total`·`unit`을 주면 화면에 진행 막대·%·남은 시간 |
 | `scripts/ffprog.mjs <id> [--step] [--duration] -- <ffmpeg 인자>` | ffmpeg 대신 띄우기: `-progress`로 진행률 신호, BelowNormal·`-threads 10`, 중지 버튼 → 'q'로 깔끔히 끝냄. ffmpeg는 `FFMPEG` 환경 변수 → 영상편집 공용 ffmpeg → PATH |
-| `lib/worklog.mjs`, `scripts/worklog-backfill.mjs` | Claude 작업 기록: 훅으로 Claude Code 세션 하나 = 작업 하나(태그 `바깥세션`·`cc-<세션 id>`). 사람 말 → 실행중 + 로그, 턴 끝 → 검수 + 마지막 답. 부서는 세션을 연 폴더 → 만진 경로 → 말의 낱말(`match`) 순, 이름은 세션 제목(사람이 바꾸면 `자동이름` 태그가 빠짐). 훅이 놓친 세션은 `node scripts/worklog-backfill.mjs --since 2026-11-02T17:00`으로 채운다 |
+| `lib/worklog.mjs`, `scripts/worklog-backfill.mjs` | Claude 작업 기록: 훅으로 Claude Code 세션 하나 = 작업 하나(태그 `바깥세션`·`cc-<세션 id>`). 사람 말 → 실행중 + 로그, 턴 끝 → 자동 완료 + 마지막 답(이번 턴에 아티팩트를 게시했거나 답에 아티팩트 링크가 있으면 검수). 다른 프로그램이 SDK로 띄운 세션(entrypoint `sdk-*`)은 기록하지 않는다. 코덱스 일회성 호출(`lib/codex.mjs`)은 부른 Claude 세션 작업의 진행 로그에 한 줄로, 못 찾으면 날짜별 「코덱스 호출 · MM-DD」 하나에. 부서는 세션을 연 폴더 → 만진 경로 → 말의 낱말(`match`) 순, 이름은 세션 제목(사람이 바꾸면 `자동이름` 태그가 빠짐). 훅이 놓친 세션은 `node scripts/worklog-backfill.mjs --since 2026-11-02T17:00`으로 채운다 |
 | `scripts/hooks.mjs install` / `remove` / `status` | 전역 훅 설치·해제 (`~/.claude/settings.json`, 고치기 전 사본 `settings.json.brain-bak`) |
 | `lib/activity.mjs` | PC 작업 추적: 두뇌가 띄우지 않은 Claude Code 세션(`~/.claude/projects/*/*.jsonl`, 최근 30분)과 AI 프로그램(측정기 표본의 명령줄)을 만지는 경로로 부서·하위 항목·공정(`workdir`·`match`)에 배정. 지도에 바깥 세션 카드·프로그램 칩·연계 선 |
 
@@ -62,12 +65,13 @@ Agent SDK가 쓰는 Claude Code에 로그인한다(브라우저가 열림). 데�
 | `POST /api/tasks` `{dept, instruction, title?, schedule?}` | 새 일 → 바로 세션 시작. `schedule`이 있으면 대기예약 |
 | `POST /api/tasks/:id/run` | 예약 작업 지금 실행 (반복이면 하위 작업 생성) |
 | `GET /api/graph` | 지도용: 모든 md 점(`nodes`, 트리 부모 `parent`)과 선(`edges`: tree·link) |
-| `GET /api/timeline?dept=&limit=` | 모든 작업의 진행 로그를 최신순 사건으로 (`at`, `task`, `kind`: 결정·결과·오류 등) |
+| `GET /api/timeline?dept=&task=&date=YYYY-MM-DD&limit=` | 모든 작업의 진행 로그를 최신순 사건으로 (`at`, `task`, `kind`: 결정·결과·오류 등). 날짜는 사건 장부·코덱스 묶음 태그로 바로잡고 나머지는 추정(updated 상한). `date`면 그날만 — 화면 `#/timeline?date=` |
 | `GET /api/tasks/:id` | 작업 내용·역링크·실행 상태 |
 | `GET /api/tasks/:id/messages` | 세션 대화 기록 |
 | `POST /api/tasks/:id/messages` `{text}` | 이어서 지시(실행 중이면 끝난 뒤 전달) |
 | `POST /api/tasks/:id/status` `{status}` | 사람이 상태 변경(완료·취소 등) |
 | `POST /api/tasks/:id/title` `{title}` | 사람이 이름 변경(한 줄, 60자까지) — 진행 로그·주인말 기억에 남음. 화면은 작업 제목을 눌러 고친다. 세션은 `rename_task`로 자기 작업만 |
+| `POST /api/tasks/:id/dept` `{dept, unit?}` | 사람이 부서·하위 옮김 — `자동배정` 태그가 빠져 자동 배정이 다시 손대지 않음, 진행 로그·주인말에 남음. 화면은 작업 속성의 부서 칸(자동 배정이 못 가려 비정규직이면 "부서 미정" 표시) |
 | `POST /api/tasks/:id/stop` | 세션 멈춤 |
 | `GET /api/decisions/:id`, `POST /api/decisions/:id` `{choice, note?}` | 결정 보기·답하기 |
 | `GET /api/search?q=` / `GET /api/backlinks/:name` | 검색 / 역링크 |
@@ -82,6 +86,7 @@ Agent SDK가 쓰는 Claude Code에 로그인한다(브라우저가 열림). 데�
 | `POST /api/processes/:id/stage {stage}` | 지금 단계를 바로 옮김 (문서 대조의 "맞추기") |
 | `GET /api/taxcal` · `POST /api/taxcal/done {company, key, done}` | 세무달력: 회사별 규칙·펼친 일정·공휴일·오류 / 제출함 표시 |
 | `GET /api/today` · `POST /api/today` | 일정비서 카드: `{date, title, intro, summary, sections}` — 섹션 → 대상 묶음(`{target, items, also}`) 또는 단독 카드 / 하위 문서를 지금 다시 씀 (`lib/today.mjs`) |
+| `GET /api/dash?range=today|week|30d|all&dept=` · `POST /api/dash/tokens/snapshot` | 대시보드 집계(기간·직전 기간·날짜 표·부서·처리 방식·해야 할 일·스트릭·기록·이정표·장부·토큰 일별) / 오늘 토큰 합계를 지금 기록 |
 | `GET /api/tokens` | Claude 사용량: `{today, window(5시간), sessions, models}` 토큰 |
 | `GET /api/notify` · `POST /api/notify/test` | 알림 설정·최근 보낸 것 / 시험 알림 |
 | `POST /api/hooks` | 훅 사건 받기 (scripts/hook.mjs) → `{out}` = 훅 출력. 작업 기록·화면 알림은 응답을 보낸 뒤에 |

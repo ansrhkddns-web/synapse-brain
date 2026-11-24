@@ -1,5 +1,6 @@
 // 역링크와 전체 검색. 보관함 파일이 바뀌면 다시 만든다.
 import fs from 'node:fs';
+import path from 'node:path';
 import { loadVault } from './vault.mjs';
 import { candidates, keyOf, norm, synapse } from './synapse.mjs';
 
@@ -39,16 +40,18 @@ export function buildIndex(root, all = loadVault(root).files) {
     return out;
   }
 
-  // 시냅스로 붙일 바깥 폴더: 부서 작업 폴더 중 보관함과 겹치지 않는 것
-  const vaultKey = keyOf(root);
+  // 시냅스로 붙일 바깥 폴더: 부서 작업 폴더 중 보관함 자체·보관함 안쪽이 아닌 것.
+  //   보관함을 품은 폴더(예: C:\AI Project)는 루트로 두되 보관함 폴더로는 내려가지 않는다 (탐색은 뒤에서 비동기라 커도 서버가 멈추지 않는다)
+  const vaultKey = keyOf(path.resolve(root));
   const roots = files
     .filter((f) => f.data?.type === '부서' && typeof f.data.workdir === 'string')
     .sort((a, b) => (a.data.order ?? 50) - (b.data.order ?? 50))
     .map((f) => ({ root: norm(f.data.workdir), dept: f.data.name }))
     .filter((r) => {
       const k = keyOf(r.root);
-      return fs.existsSync(r.root) && k !== vaultKey && !vaultKey.startsWith(`${k}/`) && !k.startsWith(`${vaultKey}/`);
-    });
+      return fs.existsSync(r.root) && k !== vaultKey && !k.startsWith(`${vaultKey}/`);
+    })
+    .map((r) => (vaultKey.startsWith(`${keyOf(r.root)}/`) ? { ...r, skip: [vaultKey] } : r));
   const syn = () => synapse(roots);
   let memo = null;
   const graph = () => {
@@ -79,8 +82,9 @@ function buildGraph(files, syn) {
     const isRules = f.rel === 'CLAUDE.md';
     if (!d.type && !isRules) continue;
     const id = d.type === '부서' ? deptId(d.name) : d.type === '하위' ? unitId(d.dept, d.name) : isRules ? 'CLAUDE' : f.name;
+    // 파일마다 stat하지 않는다 — 크기는 읽은 글에서(bytes), 만든 때가 문서에 없을 때만 디스크에 묻는다 (바쁜 디스크에서 지도 만들기가 7초 멈춤 — 11/24)
     let st = null;
-    try { st = fs.statSync(f.abs); } catch { /* 지워진 사이 */ }
+    if (f.bytes == null || !(d.created ?? d.date)) { try { st = fs.statSync(f.abs); } catch { /* 지워진 사이 */ } }
     const node = {
       id, file: f.rel, type: isRules ? '노트' : d.type,
       title: isRules ? '공통 규칙' : ['부서', '하위', '총괄'].includes(d.type) ? d.name : d.type === '기억카드' ? String(d.rule ?? f.name).slice(0, 48) : d.type === '주인말' ? `주인 말 ${d.date}` : d.type === '검수판정' ? `검수 판정 ${d.date}` : d.type === '세션지시' ? `세션 지시 ${d.date}` : d.type === '배움' ? `배움 ${d.date}` : d.title ?? (d.type === '지표' ? '목표 지표' : f.name),
@@ -88,7 +92,7 @@ function buildGraph(files, syn) {
       color: d.type === '부서' ? d.color ?? null : null,
       time: d.updated ?? d.created ?? d.date ?? null,
       created: d.created ?? d.date ?? (st ? new Date(st.birthtimeMs || st.mtimeMs).toISOString().slice(0, 16) : null),
-      bytes: st?.size ?? 0,
+      bytes: f.bytes ?? st?.size ?? 0,
     };
     nodes.push(node);
     byName.set(id, { node, f });

@@ -2,6 +2,7 @@
 //   머리: 날짜·시각 + 숫자 4개(내 차례 · 새 답 · 돌아가는 중 · 오늘 끝남)
 //   왼쪽 위 내 차례(행동 필요) · 왼쪽 아래 새 답(읽은 것은 접음) · 오른쪽 돌아가는 중 · 아래 오늘 흐름
 //   가운데 영역 폭이 720px보다 좁으면 한 열로 쌓는다 (창 폭이 아니라 이 영역의 실제 폭)
+//   머리 아래 탭 두 개: 「지금」(#/) · 「대시보드」(#/dash) — 앱을 열면 늘 지금. 지금 탭에는 오늘 계기 띠 한 줄만 (Dashboard.jsx)
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Icon } from './icons.jsx';
@@ -10,6 +11,12 @@ import { CopyButton, SessionCard, hm, sinceText } from './SessionCard.jsx';
 import { KIND } from './TimelineView.jsx';
 import { OPEN_STATUSES, isToday, plain } from './util.js';
 import { actionItems, liveSessions, unseenAnswers, useSeen, ANSWER_KINDS } from './useSessions.js';
+import { Dashboard, GaugeStrip, RANGES } from './Dashboard.jsx';
+
+const ls = {
+  get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* 저장 못 해도 됨 */ } },
+};
 
 const WEEK = '일월화수목금토';
 const pad = (n) => String(n).padStart(2, '0');
@@ -33,7 +40,10 @@ function useClock() {
   return now;
 }
 
-export function Desk({ ctx, dept = null }) {
+export function Desk({ ctx, dept = null, tab = null }) {
+  const dash = tab === 'dash';
+  const [range, setRange0] = useState(() => { const v = ls.get('dash.range', 'week'); return RANGES.some((r) => r.key === v) ? v : 'week'; });
+  const setRange = (v) => { setRange0(v); ls.set('dash.range', v); };
   const root = useRef(null);
   const narrow = useWidth(root) < 720;
   const now = useClock();
@@ -88,6 +98,19 @@ export function Desk({ ctx, dept = null }) {
         </div>
       )}
 
+      <nav className="desk-tabs" aria-label="데스크 보기">
+        <button className={dash ? '' : 'on'} aria-current={dash ? undefined : 'page'} onClick={() => ctx.go({ view: 'desk', dept, tab: null })}>지금</button>
+        <button className={dash ? 'on' : ''} aria-current={dash ? 'page' : undefined} onClick={() => ctx.go({ view: 'desk', dept, tab: 'dash' })}>대시보드</button>
+        {dash && (
+          <div className="seg2" role="group" aria-label="기간">
+            {RANGES.map((r) => <button key={r.key} className={range === r.key ? 'on' : ''} onClick={() => setRange(r.key)}>{r.label}</button>)}
+          </div>
+        )}
+        <span className="grow" />
+        {dash && mine.length > 0 && <button className="tab-mine" onClick={() => ctx.go({ view: 'desk', dept, tab: null })}>내 차례 {mine.length}건 →</button>}
+      </nav>
+
+      {dash ? <Dashboard ctx={ctx} dept={dept} narrow={narrow} live={live.length} range={range} toNow={() => ctx.go({ view: 'desk', dept, tab: null })} /> : (<>
       <div className="desk-grid">
         <div className="desk-col left">
           <section className="desk-sec">
@@ -119,7 +142,9 @@ export function Desk({ ctx, dept = null }) {
         </div>
       </div>
 
+      <GaugeStrip ctx={ctx} dept={dept} narrow={narrow} onOpen={() => ctx.go({ view: 'desk', dept, tab: 'dash' })} />
       <TodayFlow ctx={ctx} dept={dept} />
+      </>)}
     </div>
   );
 }

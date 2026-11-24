@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { exists, verify } from '../lib/checks.mjs';
-import { createTokens, usageOf } from '../lib/tokens.mjs';
+import { createTokens, usageOf, seekStart } from '../lib/tokens.mjs';
 import { createNotifier } from '../lib/notify.mjs';
 
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
@@ -57,6 +57,32 @@ test('사용량: 같은 응답은 한 번만, 오늘·5시간 창·세션별', (
   assert.deepEqual(s2.sessions.find((x) => x.id === 'B').calls, 2);
 });
 
+test('사용량: 큰 기록은 오늘 이전 부분을 건너뛰고, 한 번에 읽는 양을 나눠 이어 읽는다', () => {
+  const dir = tmp('brain-tok2-');
+  const proj = path.join(dir, 'D--y');
+  fs.mkdirSync(proj);
+  const now = Date.now();
+  const old = now - 3 * 86400_000;
+  const pad = 'x'.repeat(2000);
+  const line = (id, t, out) => JSON.stringify({ type: 'assistant', sessionId: 'S', requestId: `r${id}`, timestamp: new Date(t).toISOString(), message: { id: `m${id}`, model: 'm', usage: { input_tokens: 1, output_tokens: out, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }, pad });
+  const rows = [];
+  for (let i = 0; i < 3000; i++) rows.push(line(i, old + i, 1));            // 사흘 전 (~6MB) — 건너뛸 부분
+  for (let i = 0; i < 50; i++) rows.push(line(10_000 + i, now - 1000 + i, 2)); // 방금
+  const file = path.join(proj, 'big.jsonl');
+  fs.writeFileSync(file, rows.join('\n') + '\n');
+  const size = fs.statSync(file).size;
+  assert.ok(seekStart(file, size, now - 5 * 3600_000) > size / 2);            // 앞쪽 옛 기록은 건너뛴다
+  // 예산을 아주 작게: 처음엔 덜 읽었다고 알리고, 이어 부르면 끝까지 따라잡는다
+  let clock = now;
+  const tk = createTokens({ projectsDir: dir, now: () => clock, budget: 64 * 1024, background: false });
+  let s = tk.snapshot();
+  assert.equal(s.partial, true);
+  for (let i = 0; i < 200 && s.partial; i++) { clock += 31_000; s = tk.snapshot(); }   // 캐시(30초)가 지나면 이어 읽는다
+  assert.equal(s.partial, false);
+  assert.equal(s.window.calls, 50);
+  assert.equal(s.window.output, 100);
+});
+
 test('알림: 처음 목록은 조용히, 새로 생긴 것만, 꺼 둔 종류는 빼고, 많으면 하나로', async () => {
   const dir = tmp('brain-ntf-');
   const file = path.join(dir, 'notify.json');
@@ -77,4 +103,33 @@ test('알림: 처음 목록은 조용히, 새로 생긴 것만, 꺼 둔 종류�
   list = [...list, { key: '실패:x', kind: '실패', title: 'x' }];
   assert.deepEqual(await n.tick(), []);
   assert.equal(n.status().history.length, 2);
+});
+
+test('토큰: 오늘 바뀐 세션의 서브에이전트 기록(<세션>/subagents/*.jsonl)도 센다', async () => {
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-sub-'));
+  const proj = path.join(dir, 'C--x'); fs.mkdirSync(path.join(proj, 'sess1', 'subagents'), { recursive: true });
+  const now = Date.now();
+  const L = (id, input) => JSON.stringify({ type: 'assistant', sessionId: 'sess1', timestamp: new Date(now - 60_000).toISOString(), message: { id, model: 'claude-fable-5-2', usage: { input_tokens: input, output_tokens: 0 } } });
+  fs.writeFileSync(path.join(proj, 'sess1.jsonl'), `${L('main', 10)}\n`);
+  fs.writeFileSync(path.join(proj, 'sess1', 'subagents', 'agent-a.jsonl'), `${L('sub', 5)}\n`);
+  const s = createTokens({ projectsDir: dir, now: () => now, background: false }).snapshot();
+  assert.equal(s.today.total, 15);
+  assert.equal(s.today.calls, 2);
+});
+
+test('토큰: 부모 기록이 어제 멈췄어도 오늘 쓰인 서브에이전트 사용량은 센다 (코덱스 리뷰 #14)', async () => {
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-sub2-'));
+  const proj = path.join(dir, 'C--x'); fs.mkdirSync(path.join(proj, 'p1', 'subagents'), { recursive: true });
+  const now = Date.now();
+  const L = (id, input, t) => JSON.stringify({ type: 'assistant', sessionId: 'p1', timestamp: new Date(t).toISOString(), message: { id, model: 'm', usage: { input_tokens: input, output_tokens: 0 } } });
+  const parent = path.join(proj, 'p1.jsonl');
+  const day0 = new Date(now); day0.setHours(0, 0, 0, 0);
+  fs.writeFileSync(parent, `${L('old', 100, day0.getTime() - 2 * 3600_000)}\n`);   // 어제 사용량 — 오늘에 들지 않는다
+  const yesterday = new Date(day0.getTime() - 3600_000);
+  fs.utimesSync(parent, yesterday, yesterday);
+  fs.writeFileSync(path.join(proj, 'p1', 'subagents', 'agent-x.jsonl'), `${L('sub', 7, now - 60_000)}\n`);
+  const s = createTokens({ projectsDir: dir, now: () => now, background: false }).snapshot();
+  assert.equal(s.today.total, 7);
 });

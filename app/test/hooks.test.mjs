@@ -4,16 +4,16 @@ import { createHooks } from '../lib/hooks.mjs';
 
 const store = {
   root: 'V:\\vault',
-  depts: () => [{ name: '영상편집부', workdir: 'D:\\AI Project\\영상편집' }],
+  depts: () => [{ name: '영상편집부', workdir: 'C:\\Work\\영상편집' }],
   units: () => [{ dept: '영상편집부', name: '영화리뷰' }],
-  processes: () => [{ id: '영화리뷰-제작', dept: '영상편집부', unit: '영화리뷰', workdir: 'D:\\AI Project\\영상편집\\3. Work\\cache\\영화리뷰' }],
+  processes: () => [{ id: '영화리뷰-제작', dept: '영상편집부', unit: '영화리뷰', workdir: 'C:\\Work\\영상편집\\3. Work\\cache\\영화리뷰' }],
 };
 
 test('훅: 상태·문서 알림·멈추기·지시 잇기', () => {
   let t = 1_000_000;
   const h = createHooks({ store, now: () => t });
   const id = 'abc';
-  const cwd = 'D:\\AI Project\\영상편집\\3. Work\\cache\\영화리뷰\\carnival';
+  const cwd = 'C:\\Work\\영상편집\\3. Work\\cache\\영화리뷰\\carnival';
 
   // 시작: 그 폴더의 부서·하위·공정 문서를 알려 준다
   const start = h.handle({ session_id: id, hook_event_name: 'SessionStart', cwd, source: 'startup' });
@@ -94,4 +94,42 @@ test('훅: 지시 전달 상태 접수 → 포함 → 관측, 응답 못 받으�
   assert.match(h.get(id).delivery.when, /쉬는 중/);
   h.cancel(id, a.id);
   assert.deepEqual(h.get(id).delivery.messages.map((m) => m.text), ['둘']);
+});
+
+test('훅: 기억 카드는 자리에 맞는 것만 한 번씩, 고친 문서는 사람 말마다 알린다', () => {
+  const cards = [
+    { id: 'K-3', rule: '모두 지킬 규칙', dept: null, unit: null, status: '사용' },
+    { id: 'K-2', rule: '같은 주제 문서가 여럿이면 먼저 확인', dept: '영상편집부', unit: '영화리뷰', status: '사용' },
+    { id: 'K-1', rule: '버린 규칙', dept: null, unit: null, status: '버림' },
+    { id: 'K-0', rule: '남의 부서 규칙', dept: '기획실', unit: null, status: '사용' },
+  ];
+  const h = createHooks({ store: { ...store, listCards: () => cards } });
+  const id = 'card1';
+  // 임시 폴더에서 시작 → 자리를 못 가려 모두 대상인 카드만
+  const start = h.handle({ session_id: id, hook_event_name: 'SessionStart', cwd: 'C:\\Temp\\scratch', source: 'startup' });
+  const ctx0 = start.hookSpecificOutput.additionalContext;
+  assert.match(ctx0, /모두 지킬 규칙/);
+  assert.doesNotMatch(ctx0, /같은 주제|버린 규칙|남의 부서/);
+  // 첫 말: 고친 문서가 없으면 아무것도 안 붙인다
+  assert.equal(h.handle({ session_id: id, hook_event_name: 'UserPromptSubmit', prompt: '시작' }), null);
+  // 영화리뷰 폴더의 문서를 고친다 → 다음 말에 그 자리 카드(처음 한 번)와 고친 문서
+  const doc = 'C:\\Work\\영상편집\\영화리뷰\\볼륨초안.md';
+  h.handle({ session_id: id, hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: 'C:\\Work\\영상편집\\영화리뷰\\허브.md' } });
+  h.handle({ session_id: id, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: doc } });
+  h.handle({ session_id: id, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: doc } });
+  // 실패한 편집은 "고친 문서"에 넣지 않는다
+  const failed = 'C:\\Work\\영상편집\\영화리뷰\\실패.md';
+  h.handle({ session_id: id, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: failed } });
+  h.handle({ session_id: id, hook_event_name: 'PostToolUseFailure', tool_name: 'Edit', tool_input: { file_path: failed } });
+  const up = h.handle({ session_id: id, hook_event_name: 'UserPromptSubmit', prompt: '허브 문서 고쳐줘' }).hookSpecificOutput.additionalContext;
+  assert.match(up, /같은 주제 문서가 여럿이면 먼저 확인/);
+  assert.doesNotMatch(up, /모두 지킬 규칙/);              // 이미 보낸 카드는 다시 안 보낸다
+  assert.match(up, /고친 문서: 볼륨초안\.md/);
+  assert.doesNotMatch(up, /실패\.md/);                      // 실패한 편집은 넣지 않는다
+  assert.doesNotMatch(up, /허브\.md/);                     // 읽기만 한 문서는 넣지 않는다
+  assert.match(up, /어느 문서 작업인지 사용자에게 한 번 확인/);
+  // 그다음 말: 카드는 없고 고친 문서 줄만
+  const up2 = h.handle({ session_id: id, hook_event_name: 'UserPromptSubmit', prompt: '계속' }).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(up2, /기억 카드/);
+  assert.match(up2, /볼륨초안\.md/);
 });

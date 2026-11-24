@@ -8,7 +8,7 @@ import { Rail, WorkList } from './SideWork.jsx';
 
 const pad = (n) => String(n).padStart(2, '0');
 
-export function Sidebar({ ctx, onToggle }) {
+export function Sidebar({ ctx, onToggle, collapsed = false }) {
   const { state, graph, route, go, open } = ctx;
   const [q, setQ] = useState('');
   // 작업(부서별 열린 작업·최근) | 위키(문서 트리)
@@ -98,7 +98,7 @@ export function Sidebar({ ctx, onToggle }) {
 
   return (
     <aside className="side">
-      <Rail ctx={ctx} />
+      <Rail ctx={ctx} collapsed={collapsed} onExpand={onToggle} />
       <div className="side-col">
         <div className="side-top">
           <label className="treefind">

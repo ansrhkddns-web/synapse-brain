@@ -1,13 +1,29 @@
 // 두뇌 서버 API (app/README.md의 표와 같다)
+// 읽기(GET)는 30초가 넘으면 끊는다 — 서버가 멈춘 동안 화면의 갱신 줄이 영영 잠기지 않게
+const GET_TIMEOUT = 30_000;
 async function call(method, url, body) {
-  const r = await fetch(url, {
-    method,
-    headers: body ? { 'content-type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const json = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(json.error || `${r.status} ${r.statusText}`);
-  return json;
+  const ctl = method === 'GET' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), GET_TIMEOUT) : null;
+  try {
+    const r = await fetch(url, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+      signal: ctl?.signal,
+    });
+    // 본문을 받다 끊긴 것(시간 초과)은 오류로 올린다. 성공 응답의 JSON이 깨졌으면 빈 값을 정상으로 넘기지 않는다
+    let json;
+    try { json = await r.json(); } catch (e) {
+      if (e?.name === 'AbortError') throw e;
+      if (r.ok) throw new Error('서버 응답을 읽지 못함');
+      json = {};
+    }
+    if (!r.ok) throw new Error(json.error || `${r.status} ${r.statusText}`);
+    return json;
+  } catch (e) {
+    if (e?.name === 'AbortError') throw new Error('서버 응답이 30초 넘게 없음');
+    throw e;
+  } finally { clearTimeout(timer); }
 }
 
 const enc = encodeURIComponent;
@@ -20,6 +36,7 @@ export const api = {
   send: (id, text) => call('POST', `/api/tasks/${enc(id)}/messages`, { text }),
   setStatus: (id, status, note = null) => call('POST', `/api/tasks/${enc(id)}/status`, { status, note }),
   rename: (id, title) => call('POST', `/api/tasks/${enc(id)}/title`, { title }),
+  moveDept: (id, dept, unit = null) => call('POST', `/api/tasks/${enc(id)}/dept`, { dept, unit }),
   runNow: (id) => call('POST', `/api/tasks/${enc(id)}/run`, {}),
   stop: (id) => call('POST', `/api/tasks/${enc(id)}/stop`, {}),
   decision: (id) => call('GET', `/api/decisions/${enc(id)}`),
@@ -69,11 +86,12 @@ export const api = {
   unitCommand: (unit, name) => call('POST', '/api/units/command', { unit, name }),
   processStage: (id, stage) => call('POST', `/api/processes/${enc(id)}/stage`, { stage }),
   tokens: () => call('GET', '/api/tokens'),
+  dash: (range = 'week', dept = null) => call('GET', `/api/dash?range=${enc(range)}${dept ? `&dept=${enc(dept)}` : ''}`),
   notify: () => call('GET', '/api/notify'),
   notifyTest: () => call('POST', '/api/notify/test', {}),
   processItem: (id, item, go, slug) => call('POST', `/api/processes/${enc(id)}/item`, { item, go, slug: slug || undefined }),
   stopProgram: (key) => call('POST', '/api/activity/programs/stop', { key }),
-  timeline: (dept, task, limit = null) => call('GET', `/api/timeline?${dept ? `dept=${enc(dept)}&` : ''}${task ? `task=${enc(task)}&` : ''}${limit ? `limit=${limit}` : ''}`),
+  timeline: (dept, task, limit = null, date = null) => call('GET', `/api/timeline?${dept ? `dept=${enc(dept)}&` : ''}${task ? `task=${enc(task)}&` : ''}${date ? `date=${enc(date)}&` : ''}${limit ? `limit=${limit}` : ''}`),
 };
 
 // 서버 이벤트 구독. 연결(EventSource)은 하나를 여럿이 나눠 쓴다 — 끊기면 브라우저가 알아서 다시 붙는다

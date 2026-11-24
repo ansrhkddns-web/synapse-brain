@@ -15,7 +15,7 @@ const EVENTS = {
   PostToolUse: { matcher: '*' }, PostToolUseFailure: { matcher: '*' }, Notification: {}, SessionEnd: {},
 };
 // 설치 폴더 이름이 PC마다 달라도 알아보게: 이 hook.mjs 경로, 또는 예전 폴더 이름
-const ours = (h) => typeof h?.command === 'string' && h.command.includes('hook.mjs') && (h.command.includes(HOOK) || h.command.includes('인공두뇌프로젝트'));
+const ours = (h) => typeof h?.command === 'string' && h.command.includes('hook.mjs') && (h.command.includes(HOOK));
 
 const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8').replace(/^﻿/, '')); } catch (e) { if (e.code === 'ENOENT') return {}; throw e; } };
 const write = (j) => {

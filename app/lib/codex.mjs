@@ -3,15 +3,16 @@
 //   - 사람이 연 세션(Codex 데스크톱·CLI 대화) = 작업 하나 (tags: 바깥세션 · 코덱스 · cx-<세션 id>).
 //     새 사람 말 → 실행중 + 진행 로그 "사람: …", 턴 끝(task_complete) → 검수 + 결과에 마지막 답. Claude 바깥 세션 기록과 같은 모양.
 //   - 다른 프로그램이 부른 일회성 호출(codex exec — Claude 스킬의 이미지 생성·교차 검토 등)은 수백 개라 하나씩 만들지 않는다.
-//     날짜 × 작업 폴더마다 작업 하나로 묶어(tags: 코덱스 · 코덱스호출 · cxg-<날짜>-<폴더 열쇠>) 호출 수·시각·지시 첫 줄을 쌓는다. 상태는 완료.
+//     부른 Claude 세션을 찾으면(owner: 그 시각에 살아 있던 훅 세션 중 폴더가 겹치는 것) 그 작업의 진행 로그에 한 줄로 붙인다.
+//     못 찾으면 날짜마다 기록 하나(tags: 코덱스 · 코덱스호출 · cxg-<날짜>)에 쌓는다. 상태는 완료.
+//     (11/24 전에는 날짜 × 폴더로 묶어 8일에 50건 가까운 "코덱스 호출 · scratchpad" 같은 기록이 생겼다)
 //   배정은 Claude 작업 기록과 같다: 연 폴더 → 만진 경로 → 말의 낱말. 못 가리면 비정규직.
 //   어디까지 읽었는지는 app/codex-state.json (파일별 mtime·크기·이미 적은 사람 말 수).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { place, byText, makeRules } from './activity.mjs';
-import { TAG, AUTO_NAME } from './worklog.mjs';
+import { TAG, AUTO_NAME, turnEndStatus } from './worklog.mjs';
 
 export const CODEX_TAG = '코덱스';
 export const CALL_TAG = '코덱스호출';
@@ -37,7 +38,49 @@ export const isCodex = (t) => Array.isArray(t?.tags) && t.tags.includes(CODEX_TA
 
 // ── 기록 파일 하나 읽기 ──
 export function parseRollout(text) {
-  const out = { id: null, cwd: null, originator: null, start: null, end: null, prompts: [], last: null, ended: true, paths: [], calls: 0 };
+  const out = foldRollout(newRollout(), text);
+  out.paths = out.paths.slice(-60);
+  return out;
+}
+
+// 줄바꿈 없이 이어지는 한 줄 (스크린샷이 든 메시지 등). 64MB까지는 그대로 들고 있다가 줄이 끝나면 처리하고,
+//   그보다 길면 버리되 조용히 넘기지 않고 알린다
+const MAX_LINE = 64 * 1024 * 1024;
+function keepCarry(all, file) {
+  if (all.length <= MAX_LINE) return Buffer.from(all);
+  console.error(`코덱스 기록: ${file}에 ${Math.round(all.length / 1048576)}MB 넘는 한 줄 — 건너뜀`);
+  return Buffer.alloc(0);
+}
+
+// 기록 파일 하나를 조각(4MB)으로 읽어 쌓는다 — 조각마다 이벤트 루프에 양보해 큰 파일에도 서버가 멈추지 않게
+export async function parseRolloutFile(file) {
+  const out = newRollout();
+  const fh = await fs.promises.open(file, 'r');
+  try {
+    const size = (await fh.stat()).size;
+    let pos = 0, carry = Buffer.alloc(0);
+    while (pos < size) {
+      const buf = Buffer.alloc(Math.min(4 * 1024 * 1024, size - pos));
+      const { bytesRead } = await fh.read(buf, 0, buf.length, pos);
+      if (bytesRead <= 0) break;
+      pos += bytesRead;
+      const all = carry.length ? Buffer.concat([carry, buf.subarray(0, bytesRead)]) : buf.subarray(0, bytesRead);
+      const cut = all.lastIndexOf(0x0a);
+      if (cut < 0) { carry = keepCarry(all, file); continue; }
+      foldRollout(out, all.toString('utf8', 0, cut));
+      carry = Buffer.from(all.subarray(cut + 1));
+      await new Promise((r) => setImmediate(r));
+    }
+    if (carry.length) foldRollout(out, carry.toString('utf8'));   // 마지막 줄에 줄바꿈이 없을 때
+  } finally { await fh.close(); }
+  out.paths = out.paths.slice(-60);
+  return out;
+}
+
+export const newRollout = () => ({ id: null, cwd: null, originator: null, start: null, end: null, prompts: [], last: null, ended: true, paths: [], calls: 0 });
+
+// 줄 단위로 out에 쌓는다 — 파일이 자라면 늘어난 줄만 넣으면 된다 (text는 온전한 줄들)
+export function foldRollout(out, text) {
   for (const line of text.split('\n')) {
     if (!line.startsWith('{')) continue;
     let j; try { j = JSON.parse(line); } catch { continue; }
@@ -68,9 +111,9 @@ export function parseRollout(text) {
       out.calls++;
       const s = String(p.arguments ?? p.input ?? JSON.stringify(p.action ?? {})).replace(/\\\\/g, '\\');
       for (const m of s.matchAll(WIN_PATH)) out.paths.push(m[0]);
+      if (out.paths.length > 120) out.paths = out.paths.slice(-60);
     }
   }
-  out.paths = out.paths.slice(-60);
   return out;
 }
 
@@ -93,7 +136,8 @@ export function readThreadNames(home = CODEX_HOME) {
   try { text = fs.readFileSync(path.join(home, 'session_index.jsonl'), 'utf8'); } catch { return names; }
   for (const line of text.split('\n')) {
     if (!line.startsWith('{')) continue;
-    try { const j = JSON.parse(line); if (j.id && j.thread_name) names.set(j.id, String(j.thread_name).slice(0, 60)); } catch { /* 깨진 줄 */ }
+    // 스레드 이름의 키·토큰도 가린다 (코덱스 리뷰 #10)
+    try { const j = JSON.parse(line); if (j.id && j.thread_name) names.set(j.id, redact(String(j.thread_name)).slice(0, 60)); } catch { /* 깨진 줄 */ }
   }
   return names;
 }
@@ -115,7 +159,7 @@ export function listRollouts(home = CODEX_HOME) {
   return out;
 }
 
-export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () => Date.now(), perTick = 60 }) {
+export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () => Date.now(), perTick = 60, owner = () => null }) {
   let state = { files: {} };
   try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); state.files ??= {}; } catch { /* 처음 */ }
   const save = () => { if (stateFile) try { fs.writeFileSync(stateFile, JSON.stringify(state)); } catch { /* 다음에 */ } };
@@ -159,8 +203,9 @@ export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () =
       await store.appendLog(id, `코덱스 세션 · 배정 → ${where.dept}${where.unit ? ` / ${where.unit}` : ''}`);
       for (const p of s.prompts.slice(1)) await store.appendLog(id, `사람: ${clip(redact(p.text), 140)} (${kstTime(p.at)})`);
       if (s.ended) {
-        await store.setResult(id, `${clip(redact(s.last), 700) || '(마지막 답 없음)'}\n\n> 코덱스 턴이 끝난 때의 마지막 답.`, recent ? '검수' : '완료');
-        if (!recent) await store.appendLog(id, '지난 기록 채움 — 완료로 둠');
+        const st = recent ? turnEndStatus(s.last) : '완료';
+        await store.setResult(id, `${clip(redact(s.last), 700) || '(마지막 답 없음)'}\n\n> 코덱스 턴이 끝난 때의 마지막 답.`, st);
+        await store.appendLog(id, !recent ? '지난 기록 채움 — 코덱스 턴 끝 → 자동 완료' : `코덱스 턴 끝${st === '완료' ? ' → 자동 완료' : ' → 검수 (아티팩트 게시)'}`);
       }
       return s.prompts.length;
     }
@@ -170,38 +215,50 @@ export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () =
     if (t.tags?.includes(AUTO_NAME) && names.get(s.id) && names.get(s.id) !== t.title) await store.renameTask(id, names.get(s.id), '코덱스 스레드 이름으로');
     if (fresh.length) {
       if (t.status !== '실행중') await store.patchTask(id, { status: '실행중' });
-      for (const p of fresh) await store.appendLog(id, `사람: ${clip(redact(p.text), 140)}${['완료', '취소'].includes(t.status) ? ` (${t.status}에서 다시 엶)` : ''}`);
+      // 턴 끝에 저절로 완료된 것을 다시 여는 건 알릴 일이 아니다 — 사람이 완료·취소한 것만 적는다
+      const lastEnd = String(store.readTask(id).body ?? '').split('\n').filter((l) => l.includes('턴 끝')).at(-1) ?? '';
+      const reopened = t.status === '취소' || (t.status === '완료' && !/자동 완료/.test(lastEnd));
+      for (const p of fresh) await store.appendLog(id, `사람: ${clip(redact(p.text), 140)}${reopened ? ` (${t.status}에서 다시 엶)` : ''}`);
     }
     const now2 = store.readTask(id).data.status;
     if (s.ended && now2 === '실행중') {
-      await store.setResult(id, `${clip(redact(s.last), 700) || '(마지막 답 없음)'}\n\n> 코덱스 턴이 끝난 때의 마지막 답. 이어서 일하면 다시 실행중이 된다.`, '검수');
-      await store.appendLog(id, '코덱스 턴 끝');
+      const st = turnEndStatus(s.last);
+      await store.setResult(id, `${clip(redact(s.last), 700) || '(마지막 답 없음)'}\n\n> 코덱스 턴이 끝난 때의 마지막 답. 이어서 일하면 다시 실행중이 된다.`, st);
+      await store.appendLog(id, `코덱스 턴 끝${st === '완료' ? ' → 자동 완료' : ' → 검수 (아티팩트 게시)'}`);
     }
     return s.prompts.length;
   }
 
-  // 일회성 호출: 날짜 × 폴더로 묶는다
+  // 일회성 호출: 부른 세션의 작업에 한 줄로 붙인다. 못 찾으면 그날의 코덱스 호출 기록 하나에
   async function call(s, file, seen, idx) {
     if (seen > 0 || !s.start) return Math.max(seen, 1);
     const day = kstDay(s.start);
     const cwd = s.cwd ?? '?';
-    const key = `cxg-${day.replace(/-/g, '').slice(2)}-${crypto.createHash('sha1').update(cwd.toLowerCase()).digest('hex').slice(0, 8)}`;
     const ask = clip(redact(s.prompts[0]?.text ?? '(지시 없음)'), 100);
+    const mark = `#${s.id.slice(-8)}`;
+    const line = `호출 ${kstTime(s.start)} · ${path.basename(cwd) || cwd} · ${ask}${s.ended ? '' : ' (끝 안 남)'} ${mark}`;
+    let mine = null;
+    try { mine = owner(s); } catch { mine = null; }
+    if (mine) {
+      try {
+        if (!store.readTask(mine).body.includes(mark)) await store.appendLog(mine, `코덱스 ${line}`);
+        return 1;
+      } catch { /* 작업이 없어졌다 — 날짜 기록으로 */ }
+    }
+    const key = `cxg-${day.replace(/-/g, '').slice(2)}`;
     let id = idx.byGroup.get(key) ?? null;
     if (id) { try { store.readTask(id); } catch { id = null; } }
     if (!id) {
-      const where = route(s.cwd, s.paths, ask);
+      const home = store.depts().some((d) => d.name === '비서실') ? '비서실' : FALLBACK;
       id = await store.createTask({
-        ...where, status: '완료',
-        title: clip(`코덱스 호출 · ${path.basename(cwd) || cwd} · ${day.slice(5)}`, 60),
-        instruction: `다른 세션·스크립트가 부른 Codex 일회성 호출(codex exec)을 날짜·작업 폴더로 묶은 기록이다.\n\n> 작업 폴더 \`${cwd}\` · ${day}`,
+        dept: home, unit: null, status: '완료',
+        title: `코덱스 호출 · ${day.slice(5)}`,
+        instruction: `다른 세션·스크립트가 부른 Codex 일회성 호출(codex exec) 가운데 부른 Claude 세션을 찾지 못한 것을 날짜로 모은 기록이다. 줄마다 작업 폴더를 적는다.\n\n> ${day}`,
         tags: [CODEX_TAG, CALL_TAG, AUTO, key],
       });
       idx.byGroup.set(key, id);
-      await store.appendLog(id, `배정 → ${where.dept}${where.unit ? ` / ${where.unit}` : ''}`);
     }
-    const mark = `#${s.id.slice(-8)}`;
-    if (!store.readTask(id).body.includes(mark)) await store.appendLog(id, `호출 ${kstTime(s.start)} · ${ask}${s.ended ? '' : ' (끝 안 남)'} ${mark}`);
+    if (!store.readTask(id).body.includes(mark)) await store.appendLog(id, line);
     return 1;
   }
 
@@ -214,8 +271,14 @@ export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () =
       const idx = index();
       const names = readThreadNames(home);
       // 오래된 것부터 (묶음 기록의 줄 순서가 시간 순이 되게)
-      const files = listRollouts(home).map((f) => { try { const st = fs.statSync(f); return { f, mtime: st.mtimeMs, size: st.size }; } catch { return null; } })
-        .filter(Boolean).sort((a, b) => a.mtime - b.mtime);
+      // 파일 정보는 비동기로 64개씩 (기록 파일이 수천 개여도 이벤트 루프를 붙잡지 않게 — 코덱스 리뷰 #6)
+      const names0 = listRollouts(home);
+      const files = [];
+      for (let i = 0; i < names0.length; i += 64) {
+        const part = await Promise.all(names0.slice(i, i + 64).map((f) => fs.promises.stat(f).then((st) => ({ f, mtime: st.mtimeMs, size: st.size }), () => null)));
+        files.push(...part.filter(Boolean));
+      }
+      files.sort((a, b) => a.mtime - b.mtime);
       let work = 0;
       for (const { f, mtime, size } of files) {
         const key = path.basename(f);
@@ -225,7 +288,7 @@ export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () =
         if (work++ >= perTick) { done.more = true; break; }
         await new Promise((r) => setImmediate(r));
         let s;
-        try { s = parseRollout(await fs.promises.readFile(f, 'utf8')); } catch { continue; }
+        try { s = await parseRolloutFile(f); } catch { continue; }
         if (!s.id) { state.files[key] = { mtime, size, seen: 0 }; continue; }
         const seen = prev?.seen ?? 0;
         try {
@@ -242,29 +305,67 @@ export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () =
 
   // 지금 도는 사람 세션 (지도·데스크용): 기록 안의 마지막 시각이 최근 30분 안인 것.
   //   코덱스가 열어 둔 기록 파일은 윈도우에서 수정 시각이 만든 때에 머문다(크기만 바뀐다) → 크기로 바뀐 걸 알고, 시각은 기록 안의 것으로
+  //   크기가 늘면 늘어난 만큼만 이어 읽는다(줄 경계는 Buffer에서 찾아 한글이 잘리지 않게). 한 번에 LIVE_BUDGET까지,
+  //   남으면 잠깐 뒤에 이어 읽고 그동안은 읽은 데까지로 답한다
+  const LIVE_BUDGET = 16 * 1024 * 1024;
   const liveCache = new Map();
+  let liveTimer = null;
+  function feed(c, f, size, left) {
+    // 파일이 줄었으면(지난번 본 크기보다 작음) 다른 내용으로 바뀐 것 — 처음부터
+    if (size < c.size || size < c.offset) { c.offset = 0; c.carry = Buffer.alloc(0); c.s = newRollout(); }
+    const fd = fs.openSync(f, 'r');
+    try {
+      while (c.offset < size && left > 0) {
+        const n0 = Math.min(4 * 1024 * 1024, size - c.offset, left);
+        const buf = Buffer.alloc(n0);
+        const n = fs.readSync(fd, buf, 0, n0, c.offset);
+        if (n <= 0) break;
+        c.offset += n; left -= n;
+        const all = c.carry.length ? Buffer.concat([c.carry, buf.subarray(0, n)]) : buf.subarray(0, n);
+        const cut = all.lastIndexOf(0x0a);
+        if (cut < 0) { c.carry = keepCarry(all, f); continue; }
+        foldRollout(c.s, all.toString('utf8', 0, cut));
+        c.carry = Buffer.from(all.subarray(cut + 1));
+      }
+    } finally { fs.closeSync(fd); }
+    c.size = size;
+    return left;
+  }
   function live(activeMs = 30 * 60_000, keepMs = 3 * 86400_000) {
     const out = [];
     const names = readThreadNames(home);
+    let left = LIVE_BUDGET, pending = false;
+    const present = new Set();
     for (const f of listRollouts(home)) {
+      present.add(f);
       let st; try { st = fs.statSync(f); } catch { continue; }
       let c = liveCache.get(f);
       if (!c && now() - st.mtimeMs > keepMs) continue;   // 사흘 넘게 안 열린 옛 기록은 읽지 않는다
       if (c?.exec) continue;
-      if (!c || c.size !== st.size) {
-        // 일회성 호출은 첫머리(session_meta의 originator)만 보고 건너뛴다 — 수백 개를 통째로 읽지 않게
-        if (!c && isExecCall({ originator: headOriginator(f) })) { liveCache.set(f, { exec: true }); continue; }
-        try { c = { size: st.size, s: parseRollout(fs.readFileSync(f, 'utf8')) }; } catch { continue; }
-        liveCache.set(f, c);
-      }
-      const s = c.s;
+      // 일회성 호출은 첫머리(session_meta의 originator)만 보고 건너뛴다 — 수백 개를 통째로 읽지 않게
+      if (!c && isExecCall({ originator: headOriginator(f) })) { liveCache.set(f, { exec: true }); continue; }
+      if (!c) { c = { size: 0, offset: 0, carry: Buffer.alloc(0), s: newRollout() }; liveCache.set(f, c); }
+      // 줄어든 파일(같은 offset까지 줄어든 경우 포함)도 feed가 처음부터 다시 읽게 부른다
+      if ((c.offset !== st.size || st.size < c.size) && left > 0) { try { left = feed(c, f, st.size, left); } catch { continue; } }
+      if (c.offset < st.size) pending = true;
+      // 끝까지 읽었는데 마지막 줄에 줄바꿈이 없으면 그 줄도 넣어 본 모습으로 답한다 (확정 상태 c.s는 그대로 — 나중에 이어 붙어도 두 번 쌓이지 않게)
+      const s = c.offset === st.size && c.carry.length ? foldRollout(structuredClone(c.s), c.carry.toString('utf8')) : c.s;
+      c.seenEnd = Math.max(st.mtimeMs, Date.parse(s.end ?? 0) || 0);   // 만료 판정은 답한 모습(마지막 줄 포함)과 파일 시각으로
       if (!s.id || isExecCall(s)) continue;
       const at = Math.max(st.mtimeMs, Date.parse(s.end ?? 0) || 0);
       if (now() - at > activeMs) continue;
-      out.push({ ...s, title: names.get(s.id) ?? clip(s.prompts.at(-1)?.text, 40), mtime: at });
+      out.push({ ...s, paths: s.paths.slice(-60), title: names.get(s.id) ?? clip(s.prompts.at(-1)?.text, 40), mtime: at });
     }
+    // 없어진 파일, 끝까지 읽었는데 마지막 기록이 오래된 것은 기억에서 지운다 (덜 읽은 파일은 앞부분이 옛것이어도 남긴다)
+    for (const [f, c] of liveCache) {
+      if (!present.has(f)) { liveCache.delete(f); continue; }
+      if (!c.exec && c.offset === c.size && c.seenEnd && now() - c.seenEnd > keepMs) liveCache.delete(f);
+    }
+    if (pending && !liveTimer && !stopped) { liveTimer = setTimeout(() => { liveTimer = null; try { live(activeMs, keepMs); } catch { /* 다음에 */ } }, 300); liveTimer.unref?.(); }
     return out;
   }
+  let stopped = false;
+  const stop = () => { stopped = true; clearTimeout(liveTimer); liveTimer = null; };
 
-  return { tick, live, busy: () => busy };
+  return { tick, live, stop, busy: () => busy };
 }

@@ -1,8 +1,10 @@
 // 보관함 쓰기. 서버 안의 모든 쓰기는 이 모듈을 거쳐 한 줄로 처리된다(같은 파일을 동시에 고치지 않게).
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { loadVault, checkVault, splitFrontmatter, linkTarget } from './vault.mjs';
+import { loadVault, loadVaultAsync, checkVault, splitFrontmatter, linkTarget, parseVaultFile } from './vault.mjs';
+import { timed } from './timing.mjs';
 
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 
@@ -72,7 +74,8 @@ export class StoreError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
 
-export function createStore(root, { now = () => new Date(), onWrite = () => {} } = {}) {
+// onLog(id, { at, hm, text }): 진행 로그 한 줄을 쓴 뒤 (사건 장부가 정확한 날짜를 남긴다 — lib/eventlog.mjs)
+export function createStore(root, { now = () => new Date(), onWrite = () => {}, onLog = null } = {}) {
   let chain = Promise.resolve();
   // 쓰기를 차례로 실행
   const serial = (fn) => {
@@ -84,8 +87,56 @@ export function createStore(root, { now = () => new Date(), onWrite = () => {} }
   const abs = (rel) => path.join(root, rel);
   // 보관함 읽기는 비싸서(파일마다 YAML) 한 번 읽어 두고, 쓰거나 파일이 바뀌면 버린다
   let cache = null;
-  const files = () => (cache ??= loadVault(root).files);
-  const invalidate = () => { cache = null; };
+  const files = () => (cache ??= timed('보관함 읽기', () => loadVault(root).files));
+  let writes = 0;            // 쓰기마다 올라간다 — 뒤에서 읽는 동안 내가 쓴 게 있으면 그 결과는 버린다
+  const invalidate = () => { cache = null; writes += 1; };
+  // 바깥 변경(파일 감시)용: 옛 캐시로 계속 답하면서 뒤에서 비동기로 다시 읽어 갈아 끼운다.
+  //   도는 동안 더 온 요청은 끝난 뒤 한 번 더 읽고, 모든 요청의 done은 마지막에 한 번씩만 부른다.
+  //   못 읽으면 옛 캐시를 그대로 두고 기록만 남긴다 (30초 뒤 다시 해 본다)
+  let reloading = null, reloadAgain = false, retry = null;
+  const doneFns = new Set();
+  function refresh(done = null) {
+    if (done) doneFns.add(done);
+    if (!cache) { flushDone(); return; }      // 캐시가 없으면 다음 읽기가 어차피 새로 읽는다
+    if (reloading) { reloadAgain = true; return; }
+    const w0 = writes;
+    const t0 = Date.now();
+    reloading = loadVaultAsync(root)
+      .then(({ files: next }) => {
+        if (writes !== w0 || !cache) { reloadAgain = true; return; }   // 그새 내가 썼다 — 다시 읽는다
+        cache = next;
+        if (Date.now() - t0 > 3000) console.error(`보관함 다시 읽기(뒤에서) ${((Date.now() - t0) / 1000).toFixed(1)}초`);
+      })
+      .catch((e) => {
+        console.error('보관함 다시 읽기 실패 — 옛 캐시로 계속', e.message);
+        clearTimeout(retry); retry = setTimeout(() => refresh(), 30_000); retry.unref?.();
+      })
+      .finally(() => {
+        reloading = null;
+        if (reloadAgain) { reloadAgain = false; refresh(); } else flushDone();
+      });
+  }
+  function flushDone() {
+    const fns = [...doneFns];
+    doneFns.clear();
+    for (const fn of fns) { try { fn(); } catch (e) { console.error('보관함 알림 실패', e.message); } }
+  }
+  // 내가 쓴 파일의 크기·시각·내용 지문 — 파일 감시가 내 쓰기를 알려 와도 캐시를 버리지 않게.
+  //   크기·시각이 같아도 내용까지 같아야 내 것으로 본다 (같은 크기로 바깥에서 덮어쓴 파일을 놓치지 않게)
+  const own = new Map();
+  const OWN_MS = 10_000;
+  const digest = (text) => crypto.createHash('sha1').update(text).digest('hex');
+  function isOwnWrite(rel) {
+    const o = own.get(rel);
+    if (!o) return false;
+    if (Date.now() - o.at > OWN_MS) { own.delete(rel); return false; }
+    try {
+      const st = fs.statSync(abs(rel));
+      if (st.mtimeMs === o.mtimeMs && st.size === o.size && digest(fs.readFileSync(abs(rel), 'utf8')) === o.hash) return true;
+    } catch { /* 지워짐 */ }
+    own.delete(rel);
+    return false;
+  }
   // 템플릿은 실제 문서가 아니다
   const docs = () => files().filter((f) => !f.rel.startsWith('템플릿/'));
 
@@ -104,7 +155,24 @@ export function createStore(root, { now = () => new Date(), onWrite = () => {} }
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, text);
     fs.renameSync(tmp, file);
-    invalidate();
+    // 이미 있던 파일이면 캐시에서 그 항목만 갈아 끼운다 (방금 쓴 글을 그대로 파싱 — 디스크를 다시 읽지 않는다).
+    //   배열은 새로 떠서 옛 배열을 쥔 쪽은 옛 모습을 본다.
+    //   새 파일은 같은 폴더 파일들 사이 이름 순 자리에 끼운다 (작업 W-날짜-번호는 늘 맨 뒤). 같은 폴더 파일이 없으면 전체를 다시 읽는다
+    const i = cache ? cache.findIndex((f) => f.rel === rel) : -1;
+    if (i >= 0) { cache = cache.slice(); cache[i] = parseVaultFile(cache[i].abs, rel, text); writes += 1; }
+    else if (cache) {
+      const dir = rel.slice(0, rel.lastIndexOf('/') + 1);
+      const same = (f) => f.rel.startsWith(dir) && !f.rel.slice(dir.length).includes('/');
+      const sib = cache.map((f, j) => (same(f) ? j : -1)).filter((j) => j >= 0);
+      if (!sib.length) invalidate();
+      else {
+        const after = sib.filter((j) => cache[j].rel < rel).at(-1);
+        const at = after != null ? after + 1 : sib[0];
+        cache = [...cache.slice(0, at), parseVaultFile(file, rel, text), ...cache.slice(at)];
+        writes += 1;
+      }
+    } else invalidate();
+    try { const st = fs.statSync(file); own.set(rel, { mtimeMs: st.mtimeMs, size: st.size, at: Date.now(), hash: digest(text) }); } catch { /* 다음 감시에 전체 */ }
     onWrite(rel);
   }
 
@@ -120,7 +188,11 @@ export function createStore(root, { now = () => new Date(), onWrite = () => {} }
     return `${head}${pad(max + 1, 3)}`;
   }
 
-  const taskRel = (id) => `작업/${id}.md`;
+  // 작업 id에 경로 조각이 들어오면 보관함 밖 문서를 건드릴 수 있다 — 막는다 (코덱스 리뷰 #1)
+  const taskRel = (id) => {
+    if (typeof id !== 'string' || !id || /[\\/:]|\.\./.test(id)) throw new StoreError(`작업 id가 이상함: ${String(id).slice(0, 40)}`, 404);
+    return `작업/${id}.md`;
+  };
   const decisionRel = (id) => `결정/${id}.md`;
 
   // "## 제목" 아래 내용을 바꾸거나 덧붙인다
@@ -232,6 +304,8 @@ export function createStore(root, { now = () => new Date(), onWrite = () => {} }
     files,
     patchProcess,
     invalidate,
+    refresh,
+    isOwnWrite,
     depts,
     dept,
     readTask,
@@ -292,8 +366,13 @@ export function createStore(root, { now = () => new Date(), onWrite = () => {} }
     }),
 
     appendLog: (id, text) => serial(() => {
-      const line = `- ${hhmm(now())} ${String(text).replace(/\s*\n\s*/g, ' ').trim()}`;
-      return patchTaskSync(id, {}, (body) => editSection(body, '진행 로그', (cur) => (cur ? `${cur}\n${line}` : line)));
+      const at = now();
+      const msg = String(text).replace(/\s*\n\s*/g, ' ').trim();
+      const line = `- ${hhmm(at)} ${msg}`;
+      const out = patchTaskSync(id, {}, (body) => editSection(body, '진행 로그', (cur) => (cur ? `${cur}\n${line}` : line)));
+      // 사건 장부: 쓴 줄의 정확한 날짜·시각 (실패해도 본래 일은 그대로)
+      if (onLog) { try { onLog(id, { at, hm: hhmm(at), text: msg }); } catch { /* 무시 */ } }
+      return out;
     }),
 
     setResult: (id, text, status = '검수') => serial(() => {
@@ -425,7 +504,8 @@ export function createStore(root, { now = () => new Date(), onWrite = () => {} }
     listTasks: () => docs().filter((f) => f.data?.type === '작업').map((f) => f.data),
     listDecisions: () => docs().filter((f) => f.data?.type === '결정').map((f) => f.data),
     kpi: () => {
-      try { return read('지표/KPI.md').data.metrics ?? []; } catch { return []; }
+      // 캐시에서 (상태를 받을 때마다 디스크를 읽지 않게)
+      return docs().find((f) => f.rel === '지표/KPI.md')?.data?.metrics ?? [];
     },
   };
 }

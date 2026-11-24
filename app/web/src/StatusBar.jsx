@@ -10,7 +10,7 @@ export function StatusBar({ ctx, connected, theme, onTheme }) {
       <span>{state.depts.length} depts</span>
       <span>{graph?.nodes.length ?? 0} docs</span>
       <span>{graph?.edges.length ?? 0} links</span>
-      <span>{state.tasks.length} processes</span>
+      <span>{state.tasks.length} tasks</span>
       <span><b>{live}</b> live{queued ? ` · ${queued} queued` : ''}</span>
       <span className="grow" />
       <span className={connected ? 'ok' : 'bad'}>● {connected ? 'stream' : 'offline'}</span>

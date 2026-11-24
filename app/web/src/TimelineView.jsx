@@ -29,37 +29,56 @@ const dayLabel = (d) => {
   return `${m}월 ${day}일 (${w})`;
 };
 
-export function TimelineView({ ctx, dept }) {
+const pad2 = (n) => String(n).padStart(2, '0');
+const localDay = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const shiftDay = (day, n) => { const d = new Date(`${day}T00:00`); d.setDate(d.getDate() + n); return localDay(d); };
+
+// date: #/timeline?date=YYYY-MM-DD — 그날 사건만 (대시보드 잔디·기록에서 바로 온다)
+export function TimelineView({ ctx, dept, date = null }) {
   const [mode, setMode] = useState(() => { try { return localStorage.getItem('brain.timeline.mode') ?? 'compact'; } catch { return 'compact'; } });
   const [onlyKey, setOnlyKey] = useState(false);
   const [paused, setPaused] = useState(false);
   const [events, setEvents] = useState(null);
   const held = useRef(null);
+  const [heldN, setHeldN] = useState(0);   // 멈춘 동안 새로 온 사건 수 (상태로 — 화면이 다시 그려지게)
+  // 날짜·부서를 바꾸면 멈춤을 풀고 새 결과를 바로 보인다 (제목만 바뀌고 본문은 옛 날짜로 남던 것 — 코덱스 리뷰 #23)
+  useEffect(() => { setPaused(false); held.current = null; setHeldN(0); }, [date, dept]);
   useEffect(() => { try { localStorage.setItem('brain.timeline.mode', mode); } catch { /* 저장 못 해도 됨 */ } }, [mode]);
 
   // 서버 이벤트(ctx.tick)마다 다시 읽는다. 멈춤이면 화면은 그대로 두고 새 개수만 센다
   useEffect(() => {
     let alive = true;
-    api.timeline(dept).then((e) => {
+    api.timeline(dept, null, null, date).then((e) => {
       if (!alive) return;
-      if (paused && events) held.current = e; else { setEvents(e); held.current = null; }
+      if (paused && events) { held.current = e; setHeldN(Math.max(0, e.length - events.length)); } else { setEvents(e); held.current = null; setHeldN(0); }
     }).catch(() => {});
     return () => { alive = false; };
-  }, [dept, ctx.tick, paused]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dept, date, ctx.tick, paused]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const resume = () => { if (held.current) setEvents(held.current); held.current = null; setPaused(false); };
+  const goDay = (d) => ctx.go({ view: 'timeline', dept, date: d });
+  const resume = () => { if (held.current) setEvents(held.current); held.current = null; setHeldN(0); setPaused(false); };
   const shown = useMemo(() => (events ?? []).filter((e) => !onlyKey || IMPORTANT.has(e.kind)), [events, onlyKey]);
-  const fresh = held.current ? Math.max(0, held.current.length - (events?.length ?? 0)) : 0;
+  const fresh = heldN;
 
   return (
     <div className="page tl-page">
-      <div className="eyebrow"><span className="ebox" />기록 · <b>{dept ?? '전체'}</b><span style={{ marginLeft: 'auto' }} className="mono">사건 {shown.length}개</span></div>
-      <h1 className="doc-title">기록</h1>
+      <div className="eyebrow"><span className="ebox" />기록 · <b>{dept ?? '전체'}</b>{date && <> · <b>{dayLabel(date)}</b></>}<span style={{ marginLeft: 'auto' }} className="mono">사건 {shown.length}개</span></div>
+      <h1 className="doc-title">{date ? `기록 · ${dayLabel(date)}` : '기록'}</h1>
       <div className="tl-bar">
         <div className="seg" role="tablist" aria-label="보기 방식">
           {MODES.map(([k, l]) => <button key={k} role="tab" className={mode === k ? 'on' : ''} onClick={() => setMode(k)}>{l}</button>)}
         </div>
         <label className="chk"><input type="checkbox" checked={onlyKey} onChange={(e) => setOnlyKey(e.target.checked)} />결정·결과·오류만</label>
+        <span className="tl-datenav" role="group" aria-label="날짜로 거르기">
+          {date ? (
+            <>
+              <button className="btn ghost sm" onClick={() => goDay(shiftDay(date, -1))} aria-label="전날" title="전날">‹</button>
+              <input type="date" className="tl-dateinput" value={date} max={localDay(new Date())} onChange={(e) => e.target.value && goDay(e.target.value)} aria-label="날짜" />
+              <button className="btn ghost sm" onClick={() => goDay(shiftDay(date, 1))} disabled={date >= localDay(new Date())} aria-label="다음 날" title="다음 날">›</button>
+              <button className="btn ghost sm" onClick={() => goDay(null)} title="날짜 거르기 풀기">✕ 전체</button>
+            </>
+          ) : <button className="btn ghost sm" onClick={() => goDay(localDay(new Date()))}>날짜로 보기</button>}
+        </span>
         <span className="grow" />
         {paused
           ? <button className="btn" onClick={resume}><Icon name="play" />이어 보기{fresh > 0 && <span className="num"> +{fresh}</span>}</button>
@@ -70,7 +89,7 @@ export function TimelineView({ ctx, dept }) {
         : shown.length === 0 ? (
           <div className="emptybox">
             <Icon name="clock" size={18} />
-            <div><b>기록된 사건이 없어요</b><p>작업 문서의 진행 로그가 여기에 시간순으로 쌓여요.</p></div>
+            <div><b>{date ? `${dayLabel(date)}엔 기록된 사건이 없어요` : '기록된 사건이 없어요'}</b><p>작업 문서의 진행 로그가 여기에 시간순으로 쌓여요.</p></div>
           </div>
         ) : mode === 'bars' ? <Bars events={shown} ctx={ctx} />
           : <Days events={shown} ctx={ctx} compact={mode === 'compact'} />}

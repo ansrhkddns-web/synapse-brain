@@ -11,7 +11,8 @@ const NEW_MS = 60 * 60 * 1000;   // 만든 지 1시간 안이면 New
 const toMs = (s) => (s ? new Date(String(s).replace('T', ' ').replace(/-/g, '/')).getTime() : 0);
 
 // 맨 왼쪽 아이콘 줄: 보기 바로가기 + 결재함(배지 = 행동 필요 수, 누르면 데스크)
-export function Rail({ ctx }) {
+// collapsed·onExpand: 사이드바를 접었을 때도 이 줄은 남고, 맨 아래 펼치기 버튼으로 되돌린다 (예전엔 접으면 되돌릴 버튼이 없었다)
+export function Rail({ ctx, collapsed = false, onExpand }) {
   const { route, go, state } = ctx;
   const view = route.view === 'doc' ? null : route.view;
   const mine = ctx.attention ? actionItems(ctx.attention).length : state.needsMe ?? 0;
@@ -31,6 +32,12 @@ export function Rail({ ctx }) {
       {item('board', 'board', '보드', 3)}
       {item('timeline', 'clock', '기록', 4)}
       {item('graph', 'graph', '기억', 5)}
+      {collapsed && <span className="rail-grow" />}
+      {collapsed && (
+        <button className="rail-btn" onClick={onExpand} title="사이드바 펼치기 (Ctrl+\)" aria-label="사이드바 펼치기">
+          <Icon name="panel" size={17} />
+        </button>
+      )}
     </nav>
   );
 }

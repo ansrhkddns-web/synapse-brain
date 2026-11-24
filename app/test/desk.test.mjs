@@ -47,6 +47,7 @@ test('바깥 세션: 세션 조회 → 새 답 → 대화·증거 → 판정(답
 
     await ev({ hook_event_name: 'UserPromptSubmit', prompt: '위키 게시해줘' });
     await ev({ hook_event_name: 'PreToolUse', tool_name: 'Artifact', tool_input: { file_path: 'C:\\w\\index.html' } });
+    await ev({ hook_event_name: 'PostToolUse', tool_name: 'Artifact', tool_input: { file_path: 'C:\\w\\index.html' } });
     await wait();
     let s = (await api('GET', '/api/sessions')).json.find((x) => x.session === 'out-1');
     assert.equal(s.source, '바깥');
@@ -99,6 +100,9 @@ test('바깥 세션: 세션 조회 → 새 답 → 대화·증거 → 판정(답
     // 다음 턴 → 전달(포함) → 끝 → 확인 완료 → 오늘 끝남 1
     const up = (await ev({ hook_event_name: 'UserPromptSubmit', prompt: '고쳐 줘' })).json;
     assert.match(up.out.hookSpecificOutput.additionalContext, /8페이지 너무 단조로움/);
+    // 이번 턴에도 아티팩트를 다시 게시했으니 검수로 (게시가 없는 턴은 저절로 완료 — worklog.test). 게시 성공(PostToolUse)이 와야 센다
+    await ev({ hook_event_name: 'PreToolUse', tool_name: 'Artifact', tool_input: { file_path: 'C:\\w\\index.html' } });
+    await ev({ hook_event_name: 'PostToolUse', tool_name: 'Artifact', tool_input: { file_path: 'C:\\w\\index.html' } });
     await ev({ hook_event_name: 'Stop', last_assistant_message: '고쳤습니다.' });
     await wait();
     const ans = (await api('GET', '/api/attention')).json.find((x) => x.task === id).answer;

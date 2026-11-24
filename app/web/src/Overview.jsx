@@ -64,9 +64,10 @@ export function Overview({ ctx, dept }) {
           const n = state.tasks.filter((t) => t.dept === d.name && OPEN_STATUSES.includes(t.status)).length;
           return <button key={d.name} className="chipbtn" onClick={() => ctx.go({ view: 'desk', dept: d.name })}><span className="mono" style={{ fontSize: 10.5, color: 'var(--faint)' }}>{pad(d.order ?? 0)}</span><span className="dot" style={{ '--c': d.color }} />{d.name}<span className="num">{n}</span></button>;
         })}
-        <span className="lbl" style={{ marginLeft: 14 }}>기록</span>
-        <button className="chipbtn" onClick={() => ctx.open(state.journals[0]?.name)} disabled={!state.journals.length}>일지<span className="num">{state.journals.length}</span></button>
-        <button className="chipbtn" onClick={() => state.reports[0] && ctx.open(state.reports[0].id)} disabled={!state.reports.length}>보고서<span className="num">{state.reports.length}</span></button>
+        {/* 기록 칩은 쌓인 것이 있을 때만 (11/24까지 일지는 한 번도 안 쓰여 늘 비활성 칩으로 떠 있었다) */}
+        {(state.journals.length > 0 || state.reports.length > 0) && <span className="lbl" style={{ marginLeft: 14 }}>기록</span>}
+        {state.journals.length > 0 && <button className="chipbtn" onClick={() => ctx.open(state.journals[0]?.name)}>일지<span className="num">{state.journals.length}</span></button>}
+        {state.reports.length > 0 && <button className="chipbtn" onClick={() => ctx.open(state.reports[0].id)}>보고서<span className="num">{state.reports.length}</span></button>}
       </div>
 
       {pending.length > 0 && (

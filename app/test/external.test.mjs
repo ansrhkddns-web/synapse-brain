@@ -77,3 +77,27 @@ test('ffmpeg 진행률: -progress 묶음 읽기, 사용자 규칙(-threads 10) �
   assert.deepEqual(withRules(['-i', 'a.mp4', 'b.mp4']), ['-progress', 'pipe:1', '-nostats', '-i', 'a.mp4', '-threads', '10', 'b.mp4']);
   assert.deepEqual(withRules(['-i', 'a.mp4', '-threads', '4', 'b.mp4']).slice(3), ['-i', 'a.mp4', '-threads', '4', 'b.mp4']);
 });
+
+test('바깥 일: 신호 파일이 없는 작업은 파일을 열지도 폴더를 매번 stat하지도 않고, 새 파일은 0.25초 안에 본다', () => {
+  const dir = tmp();
+  let clock = Date.now();
+  const ext = createExternal({ dir, poll: 0, now: () => clock });
+  const opened = [], stats = [];
+  const origRead = fs.readFileSync, origStat = fs.statSync;
+  fs.readFileSync = (f, ...a) => { opened.push(String(f)); return origRead(f, ...a); };
+  const origDir = fs.readdirSync;
+  fs.statSync = (f, ...a) => { stats.push(String(f)); return origStat(f, ...a); };
+  fs.readdirSync = (f, ...a) => { stats.push(String(f)); return origDir(f, ...a); };
+  try {
+    for (let i = 0; i < 200; i++) assert.equal(ext.runtime(`W-${i}`), null);
+    assert.equal(opened.filter((f) => f.startsWith(dir)).length, 0);
+    assert.ok(stats.filter((f) => f.startsWith(dir)).length <= 1, `폴더 접근 ${stats.length}번`);   // 코덱스 리뷰 #5 (stat·목록 읽기 합쳐 한 번)
+    fs.writeFileSync(path.join(dir, 'W-7.json'), JSON.stringify({ beat: iso(clock), step: '렌더' }));
+    clock += 300;
+    assert.equal(ext.runtime('W-7').step, '렌더');
+    assert.equal(ext.runtime('W-8'), null);
+    fs.rmSync(path.join(dir, 'W-7.json'));
+    clock += 300;
+    assert.equal(ext.runtime('W-7'), null);
+  } finally { fs.readFileSync = origRead; fs.statSync = origStat; fs.readdirSync = origDir; ext.close(); }
+});

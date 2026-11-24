@@ -102,9 +102,10 @@ export function makeRules({ depts = [], units = [], processes = [] }) {
   const rules = [];
   const add = (needle, target, seg = false) => {
     const n = norm(needle);
-    if (n.length >= 3) rules.push({ n, abs: /^[a-z]:\\/.test(n), seg, target });
+    // 한글은 두 글자 낱말도 뜻이 선다 (뮤비·기획) — 영문·숫자는 세 글자부터
+    if (n.length >= 3 || /^[가-힣]{2}$/.test(n)) rules.push({ n, abs: /^[a-z]:\\/.test(n), seg, target });
   };
-  // 여러 부서가 같은 workdir(보관함·D:\AI Project)을 쓰면 그 경로로는 가려 낼 수 없다
+  // 여러 부서가 같은 workdir(보관함·C:\AI Project)을 쓰면 그 경로로는 가려 낼 수 없다
   const shared = new Map();
   for (const d of depts) if (d.workdir) shared.set(norm(d.workdir), (shared.get(norm(d.workdir)) ?? 0) + 1);
   for (const d of depts) {
@@ -170,9 +171,10 @@ export function place(rules, cwd, paths = []) {
 // 말로 가리기: 폴더·경로로 못 가린 세션(임시 폴더 등)은 사람 말에 든 낱말을 match의 경로 조각이 아닌 낱말과 맞춘다.
 // 가장 좁은 자리·긴 낱말이 이긴다.
 export function byText(rules, text) {
-  const s = String(text ?? '').toLowerCase();
+  // 띄어쓰기는 보지 않는다 ("CraftAnything" = "craft anything", "뮤직비디오" = "뮤직 비디오")
+  const s = String(text ?? '').toLowerCase().replace(/\s+/g, '');
   let best = null;
-  for (const r of rules) if (!r.abs && !r.seg && s.includes(r.n) && (!best || rank(r) > rank(best))) best = r;
+  for (const r of rules) if (!r.abs && !r.seg && s.includes(r.n.replace(/\s+/g, '')) && (!best || rank(r) > rank(best))) best = r;
   return best ? { dept: best.target.dept, unit: best.target.unit ?? null, proc: best.target.proc ?? null } : { dept: null, unit: null, proc: null };
 }
 
@@ -288,12 +290,67 @@ export function createActivity({ store, monitor, hooks = null, codex = null, pro
         out.push({ id: n.slice(0, -6), mtime: st.mtimeMs, ...c.data });
       }
     }
-    return out;
+    // 같은 세션 기록이 두 폴더에 있으면(폴더 이전 때 복사됨) 최근에 바뀐 것 하나만
+    const byId = new Map();
+    for (const s of out) { const o = byId.get(s.id); if (!o || s.mtime > o.mtime) byId.set(s.id, s); }
+    return [...byId.values()];
   }
+
+  // 디스크를 건드리는 두 가지(Claude 기록 목록·코덱스 세션)는 따로 캐시한다. 훅 사건은 조립 캐시만 버린다
+  //   유효 시간은 다 읽은 시각부터 센다 — 느린 날에도 캐시가 바로 무력해지지 않게
+  //   처음 한 번만 그 자리에서 읽고, 그 뒤로는 묵은 결과로 바로 답하면서 뒤에서 비동기로 다시 읽는다.
+  //   (기록 파일이 400개 가까이라, 디스크가 바쁜 때 동기 stat이 쌓여 세션 목록·활동 집계가 1.6~3.5초 멈췄다 — 11/24)
+  let disk = null;
+  let refreshing = null;
+  async function transcriptsAsync(t) {
+    const out = [];
+    let dirs = [];
+    try { dirs = (await fs.promises.readdir(projectsDir, { withFileTypes: true })).filter((d) => d.isDirectory()); } catch { return out; }
+    for (const d of dirs) {
+      const dir = path.join(projectsDir, d.name);
+      let names = [];
+      try { names = (await fs.promises.readdir(dir)).filter((n) => n.endsWith('.jsonl')); } catch { continue; }
+      const stats = await Promise.all(names.map((n) => fs.promises.stat(path.join(dir, n)).then((st) => [n, st], () => null)));
+      for (const x of stats) {
+        if (!x) continue;
+        const [n, st] = x;
+        if (t - st.mtimeMs > ACTIVE_MS) continue;
+        const file = path.join(dir, n);
+        let c = parsed.get(file);
+        if (!c || c.mtime !== st.mtimeMs) {
+          try { c = { mtime: st.mtimeMs, data: parseTranscript(readTail(file, st.size)) }; } catch { continue; }
+          parsed.set(file, c);
+        }
+        out.push({ id: n.slice(0, -6), mtime: st.mtimeMs, ...c.data });
+      }
+      await new Promise((r) => setImmediate(r));
+    }
+    const byId = new Map();
+    for (const s of out) { const o = byId.get(s.id); if (!o || s.mtime > o.mtime) byId.set(s.id, s); }
+    return [...byId.values()];
+  }
+  const refresh = () => {
+    refreshing ??= (async () => {
+      const list = await transcriptsAsync(now());
+      const cx = codex?.live?.(ACTIVE_MS) ?? [];
+      disk = { doneAt: now(), list, codex: cx };
+      cache = null;
+    })().catch(() => {}).finally(() => { refreshing = null; });
+    return refreshing;
+  };
+  const diskOf = (t) => {
+    if (!disk) {
+      disk = { doneAt: now(), list: transcripts(t), codex: codex?.live?.(ACTIVE_MS) ?? [] };
+      return disk;
+    }
+    if (now() - disk.doneAt >= CACHE_MS) refresh();
+    return disk;
+  };
 
   function snapshot() {
     const t = now();
-    if (cache && t - cache.at < CACHE_MS) return cache;
+    // 조립 캐시도 디스크 결과가 살아 있을 때만 쓴다 (기록 파일 값이 4초 넘게 묵지 않게)
+    if (cache && t - cache.builtAt < CACHE_MS && disk && now() - disk.doneAt < CACHE_MS) return cache;
     const tasks = store.listTasks();
     const brainSessions = new Set(tasks.map((x) => x.session).filter(Boolean));
     const open = new Map(tasks.filter((x) => ['실행중', '결정대기', '대기예약', '검수'].includes(x.status)).map((x) => [x.id, x]));
@@ -301,7 +358,8 @@ export function createActivity({ store, monitor, hooks = null, codex = null, pro
     const sample = monitor?.raw?.() ?? null;
     const prog = readPrograms(sample, { rules });
 
-    const sessions = transcripts(t).filter((s) => !brainSessions.has(s.id)).map((s) => {
+    const d = diskOf(t);
+    const sessions = d.list.filter((s) => !brainSessions.has(s.id)).map((s) => {
       // 훅으로 연결된 세션은 사건으로 안 상태가 먼저 (기록 파일 짐작은 훅이 없을 때만)
       const h = hooks?.get(s.id) ?? null;
       let where = place(rules, s.cwd, [...s.paths, ...(h?.paths ?? [])]);
@@ -324,7 +382,7 @@ export function createActivity({ store, monitor, hooks = null, codex = null, pro
       };
     });
     // 코덱스 세션 (사람이 연 대화만 — 일회성 호출은 작업 기록에만 묶인다). 훅이 없어 기록 파일로만 짐작한다
-    for (const c of codex?.live?.(ACTIVE_MS) ?? []) {
+    for (const c of d.codex) {
       let where = place(rules, c.cwd, c.paths);
       if (!where.dept) where = byText(rules, `${c.title ?? ''} ${c.prompts.map((p) => p.text).join(' ')}`);
       const quiet = t - c.mtime;
@@ -344,8 +402,11 @@ export function createActivity({ store, monitor, hooks = null, codex = null, pro
       return { ...g, session, tasks: links };
     });
     cache = { at: t, warming: !sample, sessions, programs };
+    Object.defineProperty(cache, 'builtAt', { value: now(), enumerable: false });   // 응답 JSON 모양은 그대로
     return cache;
   }
 
-  return { snapshot, invalidate: () => { cache = null; } };
+  // 기본은 조립 캐시만 버린다(훅 상태가 바뀜). { disk: true }면 기록 파일 목록도 다시 읽는다
+  // whenFresh: 뒤에서 다시 읽는 중이면 끝날 때까지 (시험용)
+  return { snapshot, invalidate: ({ disk: all = false } = {}) => { cache = null; if (all) disk = null; }, whenFresh: () => refreshing ?? Promise.resolve() };
 }

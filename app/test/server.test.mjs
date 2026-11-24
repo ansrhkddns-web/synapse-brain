@@ -496,6 +496,29 @@ test('작업 이름 바꾸기: 화면 API(사용자)와 세션 도구 rename_tas
   } finally { srv.close(); }
 });
 
+test('부서 옮기기: 사람이 고른 부서·하위로, 자동배정 태그가 빠지고 주인말에 남는다', async () => {
+  const { root, srv, api, settle } = await boot(async () => [say('끝')]);
+  try {
+    fs.mkdirSync(path.join(root, '부서', '리서치부', '하위'), { recursive: true });
+    fs.writeFileSync(path.join(root, '부서', '리서치부', '하위', '시장조사.md'), '---\ntype: 하위\nname: 시장조사\ndept: 리서치부\n---\n# 시장조사\n');
+    const { json: { id } } = await api('POST', '/api/tasks', { dept: '비서실', title: '잘못 간 일', instruction: '조사' });
+    await settle();
+    const r = await api('POST', `/api/tasks/${id}/dept`, { dept: '리서치부', unit: '시장조사' });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.changed, true);
+    const task = (await api('GET', `/api/tasks/${id}`)).json;
+    assert.deepEqual([task.dept, task.unit], ['리서치부', '시장조사']);
+    assert.ok(!(task.tags ?? []).includes('자동배정'));
+    assert.match(task.body, /사람이 옮김 → 리서치부 \/ 시장조사 \(전: 비서실\)/);
+    const mem = fs.readdirSync(path.join(root, '기억')).find((f) => f.startsWith('주인말-'));
+    assert.match(fs.readFileSync(path.join(root, '기억', mem), 'utf8'), new RegExp(`\\*\\*부서 옮김\\*\\* \\[\\[${id}\\]\\]`));
+    // 같은 자리는 바뀐 것 없음, 없는 부서·남의 하위는 거절
+    assert.equal((await api('POST', `/api/tasks/${id}/dept`, { dept: '리서치부', unit: '시장조사' })).json.changed, false);
+    assert.equal((await api('POST', `/api/tasks/${id}/dept`, { dept: '없는부서' })).status, 400);
+    assert.equal((await api('POST', `/api/tasks/${id}/dept`, { dept: '비서실', unit: '시장조사' })).status, 400);
+  } finally { srv.close(); }
+});
+
 test('이름: 지시 첫머리로 만든 작업은 첫 세션에 "짧은 이름 붙이기" 안내, 이름을 준 작업은 안내 없음', async () => {
   const { srv, api, settle, queryFn } = await boot(async () => [say('끝')]);
   try {
@@ -505,5 +528,27 @@ test('이름: 지시 첫머리로 만든 작업은 첫 세션에 "짧은 이름 
     await settle();
     assert.match(queryFn.calls[0].options.systemPrompt.append, /지시 첫머리를 자른 임시 이름이다/);
     assert.doesNotMatch(queryFn.calls[1].options.systemPrompt.append, /임시 이름이다/);
+  } finally { srv.close(); }
+});
+
+test('코덱스 리뷰 회귀: 작업 id 경로 막기(#1)·같은 자리 확정도 자동배정 해제(#20)·기록 날짜·한도 검증(#22)', async () => {
+  const { root, srv, api, settle } = await boot(async () => [say('끝')]);
+  try {
+    const { json: { id } } = await api('POST', '/api/tasks', { dept: '비서실', title: 't', instruction: 'x' });
+    await settle();
+    // #1 경로 조각이 든 id는 거절
+    assert.equal((await api('POST', `/api/tasks/${encodeURIComponent('../부서/비서실/규칙')}/dept`, { dept: '리서치부' })).status, 404);
+    assert.equal((await api('POST', `/api/tasks/${encodeURIComponent('..\\x')}/title`, { title: 'a' })).status, 404);
+    // #20 지금과 같은 자리를 골라도 자동배정 태그를 뗀다
+    await srv.store.patchTask(id, { tags: ['바깥세션', '자동배정'] });
+    assert.ok((await api('GET', `/api/tasks/${id}`)).json.tags.includes('자동배정'));
+    const r = await api('POST', `/api/tasks/${id}/dept`, { dept: '비서실' });
+    assert.equal(r.json.changed, false);
+    assert.deepEqual((await api('GET', `/api/tasks/${id}`)).json.tags, ['바깥세션']);
+    // #22 날짜·한도
+    assert.equal((await api('GET', '/api/timeline?date=2026-02-31')).status, 400);
+    assert.equal((await api('GET', '/api/timeline?limit=-1')).status, 400);
+    assert.equal((await api('GET', '/api/timeline?limit=abc')).status, 400);
+    assert.equal((await api('GET', '/api/timeline?date=2026-11-24&limit=5')).status, 200);
   } finally { srv.close(); }
 });

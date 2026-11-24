@@ -10,8 +10,7 @@ import { createRunner } from './lib/runner.mjs';
 import { createScheduler } from './lib/scheduler.mjs';
 import { parseSchedule, nextFor } from './lib/schedule.mjs';
 import { buildIndex, watchVault } from './lib/index.mjs';
-import { buildTimeline } from './lib/timeline.mjs';
-import { extDoc, isExtId, linkify } from './lib/synapse.mjs';
+import { extDoc, isExtId, linkify, onScan } from './lib/synapse.mjs';
 import { createAsk } from './lib/ask.mjs';
 import { createDistill } from './lib/distill.mjs';
 import { memoryDays } from './lib/memlog.mjs';
@@ -24,11 +23,16 @@ import { createWorklog, isTracked, sessionOf, AUTO_NAME } from './lib/worklog.mj
 import { createPipeline } from './lib/pipeline.mjs';
 import { verify } from './lib/checks.mjs';
 import { createTokens } from './lib/tokens.mjs';
+import { timed, slowSince } from './lib/timing.mjs';
 import { createTaxCal } from './lib/taxcal.mjs';
 import { createNotifier, NOTIFY_FILE } from './lib/notify.mjs';
 import { createSessions, chipText, answerKey, resultOf } from './lib/sessions.mjs';
 import * as transcript from './lib/transcript.mjs';
 import { createToday, askInstruction } from './lib/today.mjs';
+import { autoKpi } from './lib/autokpi.mjs';
+import { createDash } from './lib/dash.mjs';
+import { createTokenLog } from './lib/tokenlog.mjs';
+import { createEventLog } from './lib/eventlog.mjs';
 import { rankMemory, readMarks, writeMark } from './lib/memrank.mjs';
 import { createLearn, readLessons, addLesson, setLessonState, listSkills, readState as learnState, skillInstruction, KINDS as LEARN_KINDS, SKILL_OPTIONS } from './lib/learn.mjs';
 import { toolLabel, argOf } from './lib/ko.mjs';
@@ -40,6 +44,13 @@ import { checkVault, loadVault, TASK_STATUS, linkTarget } from './lib/vault.mjs'
 const ACTION_KINDS = new Set(['결정', '권한', '입력대기', '승인', '실패', '멈춤의심']);
 
 const HOST = '127.0.0.1';
+// 'YYYY-MM-DD'가 실제 달력 날짜면 그대로, 아니면 null (2026-02-31 같은 것은 거른다)
+const realDay = (s) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s ?? ''))) return null;
+  const d = new Date(`${s}T00:00`);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` === s ? s : null;
+};
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), 'web', 'dist');
 // 바깥에서 도는 일이 신호를 남기는 곳 (lib/external.mjs)
 const EXTERNAL = path.join(path.dirname(fileURLToPath(import.meta.url)), 'external');
@@ -53,22 +64,37 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   // 역링크·검색 색인은 파일이 바뀐 뒤 처음 쓸 때 다시 만든다
   let index = null;
   const getIndex = () => (index ??= buildIndex(root, store.files()));
-  const store = createStore(root, { onWrite: () => { index = null; } });
+  // 대시보드 자료(사건 장부·토큰 일별): 실제 보관함은 app/data/dash, 시험·데모 보관함은 그 안의 .data — 실제 기록과 섞이지 않게
+  const dataDir = externalDir === EXTERNAL ? path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'dash') : path.join(root, '.data');
+  const eventlog = createEventLog({ dir: dataDir });
+  const store = createStore(root, { onWrite: () => { index = null; }, onLog: (id, x) => { eventlog.append({ at: x.at, task: id, hm: x.hm, text: x.text }); } });
   const clients = new Set();
   const emit = (event, data) => {
     const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of clients) res.write(msg);
+    for (const res of clients) {
+      // 받지 못하고 쌓이기만 하는 연결은 끊는다 (화면이 스스로 다시 붙는다)
+      if (res.writableLength > 8 * 1024 * 1024) { clients.delete(res); res.destroy(); continue; }
+      res.write(msg);
+    }
   };
   const runner = createRunner({ store, emit, ...runnerOpts });
+  // 대시보드 집계 (tokenlog는 아래에서 만들어 나중에 붙인다)
+  const dashLog = { read: () => tokenlog?.read?.() ?? null };
+  const dash = createDash({ store, root, tokenlog: dashLog, eventlog });
   const external = createExternal({ dir: externalDir, emit });
   const scheduler = createScheduler({ store, runner, emit, ...schedulerOpts });
   // 공정 실행기: 공정 문서의 단계를 하나씩 돌리고 단계 사이에 승인을 받는다
   const pipeline = createPipeline({ store, runner, emit, externalDir, ...pipelineOpts });
   const stopWatch = watchVault(root, (changed) => {
-    store.invalidate();
+    // 내가 쓴 md(내용까지 같음 — 캐시에 이미 들어 있다)만 빼고, 나머지(바깥 편집·폴더 알림·이동·삭제)는 전체를 다시 읽는다
+    //   다시 읽기는 뒤에서 비동기로 (그동안은 옛 캐시로 답한다). 끝나면 지도 색인을 버리고 화면에 다시 알린다
+    const outside = changed.filter((rel) => !(rel.endsWith('.md') && store.isOwnWrite(rel)));
+    if (outside.length) store.refresh(() => { index = null; emit('vault', { changed: outside }); });
     index = null;
     emit('vault', { changed });
   });
+  // 참고 폴더를 뒤에서 다 훑으면 화면이 지도를 다시 받는다
+  const stopScan = onScan(({ root: r, ms }) => { if (ms > 3000) stallLog(`참고 폴더 탐색 ${r} — ${(ms / 1000).toFixed(1)}초 (뒤에서)`); emit('vault', { changed: [] }); });
 
   const routes = [];
   const route = (method, pattern, fn) => routes.push({ method, re: new RegExp(`^${pattern}$`), fn });
@@ -85,7 +111,18 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   // 기억 쌓기 (주인 말·검수 판정). 기록이 실패해도 본래 일은 그대로 끝낸다
   const remember = (kind, text) => store.appendMemory(kind, text).catch((e) => console.error('기억 기록 실패:', e.message));
 
-  route('GET', '/api/state', () => {
+  // 일정비서에서 넘긴 일 (자동 지표용) — 파일이 바뀔 때만 다시 읽는다
+  let schedDone = { mtime: -1, items: [] };
+  const scheduleDone = () => {
+    const f = path.join(root, '기억', '일정비서-완료.json');
+    try {
+      const m = fs.statSync(f).mtimeMs;
+      if (m !== schedDone.mtime) schedDone = { mtime: m, items: Object.values(JSON.parse(fs.readFileSync(f, 'utf8')).items ?? {}) };
+    } catch { schedDone = { mtime: -1, items: [] }; }
+    return schedDone.items;
+  };
+
+  route('GET', '/api/state', () => timed('상태 조립', () => {
     const tasks = store.listTasks().map(taskView);
     const decisions = store.listDecisions();
     return {
@@ -93,7 +130,9 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
       units: store.units().map(({ rules, ...u }) => u),
       // 공정마다 문서 대조(산출물이 실제로 있는지) 결과를 붙인다
       processes: store.processes().map((p) => ({ ...p, verify: verify(p) })),
-      kpi: store.kpi(),
+      // 사람이 정한 목표가 없으면 실제로 쌓이는 숫자(이번 주·지난 주)를 띄운다
+      // 끝낸 때는 대시보드와 같은 기준(마지막 사건 시각) — updated는 일괄 정리로 밀릴 수 있다
+      kpi: (() => { const m = store.kpi(); if (m.length) return m; const doneAt = dash.doneAt(); const decidedAt = dash.decidedAt(); return autoKpi({ tasks: tasks.map((t) => (doneAt.has(t.id) ? { ...t, updated: doneAt.get(t.id) } : t)), decisions: decisions.map((x) => (decidedAt.has(x.id) ? { ...x, created: decidedAt.get(x.id) } : x)), doneItems: scheduleDone() }); })(),
       tasks,
       pending: decisions.filter((d) => d.status === '대기'),
       // 확인 필요 = 내 차례 가운데 행동이 필요한 것 (결정·권한·입력대기·승인·실패·멈춤의심). 새 답은 따로
@@ -106,7 +145,7 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
       reports: store.listReports().sort((a, b) => b.id.localeCompare(a.id)).slice(0, 20),
       journals: store.listJournals().sort((a, b) => b.name.localeCompare(a.name)).slice(0, 14),
     };
-  });
+  }));
 
   // 문서 하나. 참고 문서(ext:·dir:)는 부서 작업 폴더에서 읽기만 한다.
   // refs: 본문 `경로` 코드 가운데 지도의 점으로 이어지는 것 (화면이 눌러서 열 수 있게)
@@ -303,6 +342,28 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
     return { ok: true, ...r };
   });
 
+  // 사람이 부서·하위 항목을 옮김: 자동 배정이 잘못 고른 것을 화면에서 바로잡는다. 옮긴 뒤엔 자동 배정이 다시 손대지 않는다
+  route('POST', '/api/tasks/([^/]+)/dept', async (req, [id]) => {
+    const { dept, unit = null } = await req.json();
+    if (!store.depts().some((d) => d.name === dept)) throw new StoreError(`없는 부서: ${dept}`);
+    if (unit && !store.units().some((u) => u.dept === dept && u.name === unit)) throw new StoreError(`${dept}에 없는 하위 항목: ${unit}`);
+    const before = store.readTask(id).data;
+    if (before.type !== '작업') throw new StoreError(`${id}는 작업이 아님`, 404);
+    const tags = (before.tags ?? []).filter((x) => x !== '자동배정');
+    if (before.dept === dept && (before.unit ?? null) === (unit ?? null)) {
+      // 같은 자리를 확정해도 사람이 정한 것 — 자동 배정이 다시 옮기지 않게 태그는 뗀다 (코덱스 리뷰 #20)
+      if (tags.length !== (before.tags ?? []).length) { await store.patchTask(id, { tags }); emit('task', { id }); }
+      return { ok: true, changed: false };
+    }
+    await store.patchTask(id, { dept, unit: unit || null, tags });
+    const from = `${before.dept}${before.unit ? ` / ${before.unit}` : ''}`;
+    const to = `${dept}${unit ? ` / ${unit}` : ''}`;
+    await store.appendLog(id, `사람이 옮김 → ${to} (전: ${from})`);
+    await remember('주인말', `**부서 옮김** [[${id}]] ${before.title} — ${from} → ${to}`);
+    emit('task', { id });
+    return { ok: true, changed: true, dept, unit: unit || null };
+  });
+
   route('POST', '/api/tasks/([^/]+)/stop', (_req, [id]) => {
     if (runner.stop(id)) return { stopped: true, how: '두뇌' };
     if (external.stop(id)) return { stopped: true, how: '신호' };
@@ -338,7 +399,7 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
 
   route('GET', '/api/search', (req) => getIndex().search(req.url.searchParams.get('q') ?? ''));
   route('GET', '/api/backlinks/([^/]+)', (_req, [name]) => getIndex().backlinks(name));
-  route('GET', '/api/graph', () => getIndex().graph());
+  route('GET', '/api/graph', () => timed('지도 만들기', () => getIndex().graph()));
 
   // ── 기억 카드: 그날 기록에서 규칙 후보 뽑기 → 결재(kind 기억) → 승인하면 카드 → 세션 지시문에 붙음
   const distill = createDistill({ root, ...(runnerOpts.queryFn ? { queryFn: runnerOpts.queryFn } : {}) });
@@ -561,12 +622,20 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
     return { ...r, sources: r.sources.map((id) => ({ id, title: byId.get(id)?.title ?? id, type: byId.get(id)?.type ?? null, dept: byId.get(id)?.dept ?? null })) };
   });
   // 타임라인: ?dept=부서 &task=작업 &limit=개수
-  route('GET', '/api/timeline', (req) => {
+  // 기록: 날짜를 바로잡은 사건(사건 장부·코덱스 묶음 날짜·updated 상한 — lib/dash.mjs correctedTimeline). date=YYYY-MM-DD면 그날만
+  route('GET', '/api/timeline', async (req) => {
     const q = req.url.searchParams;
     const dept = q.get('dept');
     const task = q.get('task');
-    const limit = Math.min(2000, Number(q.get('limit') ?? 400));
-    return buildTimeline(store.files()).filter((e) => (!dept || e.dept === dept) && (!task || e.task === task)).slice(0, limit);
+    // 날짜는 실제 달력 날짜만, 한도는 1~2000 정수 (코덱스 리뷰 #22)
+    const raw = q.get('date');
+    const date = raw ? realDay(raw) : null;
+    if (raw && !date) throw new StoreError(`날짜가 이상함: ${raw.slice(0, 20)}`);
+    const lim = q.get('limit') == null ? (date ? 2000 : 400) : Math.trunc(Number(q.get('limit')));
+    if (!Number.isFinite(lim) || lim < 1) throw new StoreError('limit은 1~2000');
+    const limit = Math.min(2000, lim);
+    const all = await dash.timeline();
+    return all.filter((e) => (!dept || e.dept === dept) && (!task || e.task === task) && (!date || e.at.startsWith(date))).slice(0, limit);
   });
   route('GET', '/api/check', () => checkVault(loadVault(root)));
 
@@ -578,18 +647,47 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   const hooks = createHooks({ store, emit: (e, d) => { activity?.invalidate(); emit(e, d); } });
   // 코덱스 작업 기록: ~/.codex/sessions의 바뀐 기록을 작업 파일로 (훅이 없어 30초마다 훑는다 — 실제 보관함일 때만 codexAuto.start)
   //   실제 신호 폴더(app/external)로 켠 서버만 이 PC의 ~/.codex를 읽는다 — 시험·데모 보관함은 코덱스 기록을 건드리지 않는다
-  const codex = externalDir === EXTERNAL ? createCodexLog({ store, stateFile: path.join(path.dirname(EXTERNAL), 'codex-state.json') }) : null;
-  let codexTimer = null;
+  // 일회성 코덱스 호출(codex exec)을 부른 Claude 세션 찾기: 그 시각에 살아 있던 훅 세션 가운데 작업 폴더나 만진 경로가 호출 폴더와 겹치는 것
+  const codexOwner = (s) => {
+    const norm = (p) => String(p ?? '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    const cwd = norm(s.cwd);
+    const at = Date.parse(s.start ?? 0);
+    if (!cwd || !at) return null;
+    const near = (p) => { const q = norm(p); return q && (q === cwd || cwd.startsWith(`${q}\\`) || q.startsWith(`${cwd}\\`)); };
+    const hits = hooks.list()
+      // 그 호출 시각에 살아 있던 세션만 (호출보다 늦게 시작한 세션에 옛 호출이 붙지 않게 — 코덱스 리뷰 #13)
+      .filter((h) => Date.parse(h.lastAt) >= at - 60_000 && Date.parse(h.startedAt ?? 0) <= at + 60_000 && (near(h.cwd) || h.paths.some(near)))
+      .map((h) => ({ h, exact: norm(h.cwd) === cwd, task: worklog.taskOf(h.id) }))
+      .filter((x) => x.task)
+      .sort((a, b) => (b.exact - a.exact) || (Date.parse(b.h.lastAt) - Date.parse(a.h.lastAt)));
+    return hits[0]?.task ?? null;
+  };
+  const codex = externalDir === EXTERNAL ? createCodexLog({ store, stateFile: path.join(path.dirname(EXTERNAL), 'codex-state.json'), owner: (s) => codexOwner(s) }) : null;
+  let codexTimer = null, codexMore = null, codexOn = false;
   const codexAuto = {
-    start: () => { if (!codex) return; const go = () => codex.tick().then((r) => { if (r?.more) setTimeout(go, 3000).unref?.(); }).catch((e) => console.error('코덱스 기록 실패', e.message)); go(); codexTimer = setInterval(go, 30000); codexTimer.unref?.(); },
-    stop: () => clearInterval(codexTimer),
+    start: () => {
+      if (!codex) return;
+      codexOn = true;
+      // 멈춘 뒤 끝난 tick이 후속 타이머를 다시 만들지 않게 들어갈 때·끝날 때 모두 codexOn을 본다
+      const go = () => { if (!codexOn) return; codex.tick().then((r) => { if (r?.more && codexOn) { clearTimeout(codexMore); codexMore = setTimeout(go, 3000); codexMore.unref?.(); } }).catch((e) => console.error('코덱스 기록 실패', e.message)); };
+      go(); codexTimer = setInterval(go, 30000); codexTimer.unref?.();
+    },
+    stop: () => { codexOn = false; clearInterval(codexTimer); clearTimeout(codexMore); codex?.stop?.(); },
   };
   route('POST', '/api/codex/sync', () => codex ? codex.tick() : { off: true });
   const activity = createActivity({ store, monitor, hooks, codex });
   const worklog = createWorklog({ store });
+  { const snap = activity.snapshot; activity.snapshot = (...a) => timed('활동 집계', () => snap(...a)); }
   route('GET', '/api/activity', () => activity.snapshot());
   // Claude 사용량 (오늘·5시간 창·세션별 토큰) — 보는 사람이 있을 때만 읽는다
   const tokens = createTokens();
+  // 하루 토큰 합계 기록 (실제 서버일 때만 start) · 대시보드 집계 (기획서 app/docs/데스크대시보드)
+  const tokenlog = createTokenLog({ file: path.join(dataDir, 'tokens-daily.json'), snapshot: () => tokens.snapshot() });
+  route('GET', '/api/dash', (req) => {
+    const q = new URL(req.url, 'http://x').searchParams;
+    return dash.view({ range: q.get('range') ?? 'week', dept: q.get('dept') || null });
+  });
+  route('POST', '/api/dash/tokens/snapshot', () => tokenlog.save());
   // 세무달력 (경영지원실 / 재경부): 회사 폴더마다 재경부\세무달력.yaml을 날짜로 펼친다
   const taxcal = createTaxCal({ root: () => store.depts().find((d) => d.name === '경영지원실')?.workdir ?? '' });
   route('GET', '/api/taxcal', () => ({ companies: taxcal.list() }));
@@ -673,7 +771,7 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
     return today.view();
   });
   route('GET', '/api/attention', () => attention());
-  route('GET', '/api/sessions', () => sessions.list());
+  route('GET', '/api/sessions', () => timed('세션 목록', () => sessions.list()));
   route('GET', '/api/chips', () => ({ 계속: chipText('계속'), 한국어로: chipText('한국어로'), '지금 게시': chipText('지금 게시') }));
   const notifier = createNotifier({ file: NOTIFY_FILE(path.dirname(fileURLToPath(import.meta.url))), items: attention, poll: notify ? undefined : 0, log: (m) => console.error(m) });
   route('GET', '/api/notify', () => notifier.status());
@@ -681,13 +779,13 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   route('POST', '/api/hooks', async (req) => {
     const ev = await req.json();
     // 두뇌가 띄운 세션은 runner가 직접 다룬다
-    if (store.listTasks().some((t) => t.session && t.session === ev.session_id)) return {};
+    if (timed('훅 응답 전', () => store.listTasks().some((t) => t.session && t.session === ev.session_id))) return {};
     const brainTask = req.headers['x-brain-task'] || null;
     if (brainTask) { await worklog.track(ev, null, { brainTask }); return {}; }
-    const out = hooks.handle(ev);
+    const out = timed('훅 응답 전', () => hooks.handle(ev));
     // 훅 답(1.5초 제한)을 늦추지 않게: 작업 기록·화면 알림은 응답을 보낸 뒤에
     setImmediate(() => {
-      worklog.track(ev, hooks.get(ev.session_id), { blocked: ev.hook_event_name === 'Stop' && out?.decision === 'block' })
+      worklog.track(ev, hooks.get(ev.session_id), { blocked: ev.hook_event_name === 'Stop' && out?.decision === 'block', entry: req.headers['x-entrypoint'] || null })
         .then((task) => {
           const id = task ?? `cc:${ev.session_id}`;
           if (ev.hook_event_name === 'PreToolUse') emit('tool', { id, name: ev.tool_name, label: toolLabel(ev.tool_name, 1), now: hooks.get(ev.session_id)?.now });
@@ -777,14 +875,14 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
     }
     // 오래 걸린 요청은 멈춤 기록에 남긴다 (스트림 /api/events 제외)
     const took = Date.now() - t0;
-    if (took > 3000 && !path_.startsWith('/api/events')) stallLog(`느린 요청 ${req.method} ${path_} — ${(took / 1000).toFixed(1)}초`);
+    if (took > 3000 && !path_.startsWith('/api/events')) { const inner = slowSince(t0); stallLog(`느린 요청 ${req.method} ${path_} — ${(took / 1000).toFixed(1)}초${inner ? ` · 안에서: ${inner}` : ''}`); }
   });
 
   return {
-    store, runner, scheduler, external, pipeline, emit, today, learnAuto, codex, codexAuto,
+    store, runner, scheduler, external, pipeline, emit, today, learnAuto, codex, codexAuto, tokenlog,
     warm: () => getIndex().graph(),
     listen: () => new Promise((resolve) => server.listen(port, HOST, () => resolve(server.address().port))),
-    close: () => { scheduler.stop(); today.stop(); learnAuto.stop(); pipeline.close(); notifier.close(); monitor.stop(); external.close(); stopWatch(); for (const c of clients) c.end(); server.close(); },
+    close: () => { scheduler.stop(); today.stop(); learnAuto.stop(); pipeline.close(); notifier.close(); monitor.stop(); external.close(); tokens.stop(); tokenlog.stop(); codexAuto.stop(); stopScan(); stopWatch(); for (const c of clients) c.end(); server.close(); },
   };
 }
 
@@ -815,11 +913,15 @@ function stallLog(line) {
 }
 function watchStalls() {
   let prev = Date.now();
+  let worst = 0, since = Date.now();
   const t = setInterval(() => {
     const now = Date.now();
     const gap = now - prev - 500;
     prev = now;
-    if (gap > 2000) stallLog(`멈춤 ${(gap / 1000).toFixed(1)}초 — 마지막 요청 ${lastWork.what} (${((now - lastWork.at) / 1000).toFixed(0)}초 전 시작)`);
+    worst = Math.max(worst, gap);
+    // 10분마다 가장 길었던 루프 지연 (200ms 넘을 때만)
+    if (now - since >= 10 * 60_000) { if (worst >= 200) stallLog(`루프 지연 최대 ${worst}ms (10분)`); worst = 0; since = now; }
+    if (gap > 1000) { const inner = slowSince(now - gap - 1000); stallLog(`멈춤 ${(gap / 1000).toFixed(1)}초 — 마지막 요청 ${lastWork.what} (${((now - lastWork.at) / 1000).toFixed(0)}초 전 시작)${inner ? ` · 무거운 일: ${inner}` : ''}`); }
   }, 500);
   t.unref?.();
 }
@@ -846,7 +948,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   await markInterrupted(srv.store, srv.external);
   const port = await srv.listen();
   // --no-schedule: 예약 실행기 없이 (화면 확인용 서버 등)
-  if (!process.argv.includes('--no-schedule')) { srv.scheduler.start(); if (realVault) { srv.today.start(); srv.learnAuto.start(); srv.codexAuto.start(); } }
+  if (!process.argv.includes('--no-schedule')) { srv.scheduler.start(); if (realVault) { srv.today.start(); srv.learnAuto.start(); srv.codexAuto.start(); if (!process.argv.includes('--no-tokenlog')) srv.tokenlog.start(); } }
   // 참고 문서 폴더를 미리 훑어 둔다 (처음 지도를 열 때 기다리지 않게)
   setTimeout(() => { try { srv.warm?.(); } catch { /* 지도 열 때 다시 */ } }, 50);
   watchStalls();

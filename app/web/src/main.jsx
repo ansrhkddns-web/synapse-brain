@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App.jsx';
 import './styles.css';
 import './desk.css';
+import './dash.css';
 
 // 화면을 다시 빌드하면 예전 조각 파일 이름이 사라진다 — 열려 있던 탭이 지도·보드를 열다 빈 화면이 되지 않게 한 번 새로 읽는다
 window.addEventListener('vite:preloadError', (e) => {
