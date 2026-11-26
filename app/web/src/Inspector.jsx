@@ -54,6 +54,7 @@ function Head({ ctx, eyebrow, title, children, onFull }) {
   return (
     <div className="insp-head">
       <div className="insp-top">
+        {ctx.narrow && <button className="insp-back" onClick={ctx.closePanel} title="목록으로 (Esc)">← 목록</button>}
         <span className="insp-eyebrow">{eyebrow}</span>
         <span className="grow" />
         {onFull && <button className="iconbtn" onClick={onFull} title="전체 화면으로 열기 (문서 탭)"><Icon name="fit" size={14} /></button>}
@@ -70,15 +71,40 @@ function Head({ ctx, eyebrow, title, children, onFull }) {
 function TaskPanel({ task, ctx }) {
   const id = task.id;
   const s = (ctx.sessions ?? []).find((x) => x.id === id) ?? sessionFromTask(task);
-  const [tab, setTab] = useState(() => { try { const t = localStorage.getItem('brain.panel.tab'); return ['chat', 'result', 'log', 'doc'].includes(t) ? t : 'chat'; } catch { return 'chat'; } });
-  useEffect(() => { try { localStorage.setItem('brain.panel.tab', tab); } catch { /* 없어도 됨 */ } }, [tab]);
+  // 처음 탭: 주소의 t(새 답에서 열면 result) → 마지막에 본 탭 → 대화 (편의성 고도화 3.5)
+  const [tab, setTab0] = useState(() => {
+    if (ctx.route.t) return ctx.route.t;
+    try { const t = localStorage.getItem('brain.panel.tab'); return ['chat', 'result', 'log', 'doc'].includes(t) ? t : 'chat'; } catch { return 'chat'; }
+  });
+  useEffect(() => { if (ctx.route.t && ctx.route.t !== tab) setTab0(ctx.route.t); }, [ctx.route.t]); // eslint-disable-line react-hooks/exhaustive-deps
+  const setTab = (t) => {
+    setTab0(t);
+    try { localStorage.setItem('brain.panel.tab', t); } catch { /* 없어도 됨 */ }
+    ctx.patchRoute?.({ t });
+  };
+  const bodyRef = useRef(null);
   const pending = ctx.pendingByTask[id] ?? [];
   const att = (ctx.attention ?? []).find((x) => x.task === id && ANSWER_KINDS.has(x.kind));
   const answer = att?.answer ?? s.run.lastAnswer ?? null;
   const ev = useEvidence(id, `${answer ?? ''}:${s.run.state}:${s.task?.status ?? ''}`);
-  // 패널을 열면 이 답은 본 것 (답 열쇠 기준 — 이름만 바뀌어도 다시 새 답이 되지 않는다)
+  // 읽음은 답이 실제로 보였을 때만: 창이 보이고 (결과 탭이 열렸거나 대화 탭이 끝 80px 안) 그 상태가 1.5초 이어지면.
+  //   기록·문서 탭만 봤거나 곧바로 닫으면 새 답으로 남는다 (편의성 고도화 3.5 — 예전엔 패널을 열기만 해도 읽음)
   const [, markSeen] = useSeen();
-  useEffect(() => { if (answer) markSeen(id, answer); }, [id, answer, markSeen]);
+  useEffect(() => {
+    if (!answer) return undefined;
+    let since = null;
+    const check = () => {
+      const el = bodyRef.current;
+      const atEnd = el ? el.scrollHeight - el.scrollTop - el.clientHeight < 80 : false;
+      const visible = document.visibilityState === 'visible' && (tab === 'result' || (tab === 'chat' && atEnd));
+      if (!visible) { since = null; return; }
+      since ??= Date.now();
+      if (Date.now() - since >= 1500) markSeen(id, answer);
+    };
+    const t = setInterval(check, 300);
+    check();
+    return () => clearInterval(t);
+  }, [id, answer, tab, markSeen]);
   const act = (fn) => async () => { try { await fn(); ctx.refresh(); ctx.reloadSessions?.(); } catch (e) { alert(e.message); } };
   const extra = (task.status === '대기예약' || ['완료', '취소'].includes(task.status)) ? (
     <>
@@ -97,8 +123,8 @@ function TaskPanel({ task, ctx }) {
           <button key={k} role="tab" className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
         ))}
       </div>
-      <div className="insp-body">
-        {tab === 'chat' && <Thread id={id} s={s} who={task.dept} ctx={ctx} ev={ev} reports={ctx.state.reports.filter((r) => linkTarget(r.task) === id)} lastRun={task.runtime?.lastRun} />}
+      <div className="insp-body" ref={bodyRef}>
+        {tab === 'chat' && <Thread id={id} s={s} who={task.dept} ctx={ctx} ev={ev} bodyRef={bodyRef} reports={ctx.state.reports.filter((r) => linkTarget(r.task) === id)} lastRun={task.runtime?.lastRun} />}
         {tab === 'result' && <Evidence ev={ev} s={s} ctx={ctx} />}
         {tab === 'log' && <RunLog task={task} ctx={ctx} />}
         {tab === 'doc' && <TaskDoc id={id} ctx={ctx} />}
@@ -139,6 +165,7 @@ function OutsidePanel({ id, ctx }) {
 function PanelTop({ ctx, onFull }) {
   return (
     <div className="insp-top">
+      {ctx.narrow && <button className="insp-back" onClick={ctx.closePanel} title="목록으로 (Esc)">← 목록</button>}
       <span className="grow" />
       {onFull && <button className="iconbtn" onClick={onFull} title="전체 화면으로 열기 (문서 탭)"><Icon name="fit" size={14} /></button>}
       <button className="iconbtn" onClick={ctx.closePanel} title="패널 닫기 (Ctrl+.)"><Icon name="x" size={14} /></button>
@@ -183,9 +210,11 @@ function ToolChips({ m }) {
 }
 
 // 대화: 사람이 시킨 말 하나가 실행 하나를 연다 → "실행 N번째"로 묶는다
-function Thread({ id, s, who, ctx, ev, reports = [], lastRun = null }) {
+function Thread({ id, s, who, ctx, ev, reports = [], lastRun = null, bodyRef = null }) {
   const [msgs, setMsgs] = useState(null);
   const end = useRef(null);
+  const [newer, setNewer] = useState(0);   // 자리를 지키는 동안 새로 온 것 수
+  const stick = useRef(true);              // 처음 열 때·내가 말을 보낸 직후는 끝으로
   const live = ctx.live[id] ?? [];
   const running = ['작업중', '여는중', '응답없음'].includes(s?.run?.state);
   useEffect(() => {
@@ -193,7 +222,26 @@ function Thread({ id, s, who, ctx, ev, reports = [], lastRun = null }) {
     api.messages(id).then((m) => alive && setMsgs(m)).catch(() => alive && setMsgs([]));
     return () => { alive = false; };
   }, [id, ctx.tick, s?.session]);
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [msgs?.length, live.length]);
+  // 끝에 붙어 있을 때(끝 80px 안)만 새 말을 따라 내려간다. 위로 올려 읽는 중이면 자리를 지키고 「새 내용 ↓」 (편의성 고도화 3.8)
+  const nearEnd = () => { const el = bodyRef?.current; return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80; };
+  const atEndBefore = useRef(true);
+  useEffect(() => {
+    const el = bodyRef?.current;
+    if (!el) return undefined;
+    const on = () => { atEndBefore.current = nearEnd(); if (atEndBefore.current) setNewer(0); };
+    el.addEventListener('scroll', on, { passive: true });
+    return () => el.removeEventListener('scroll', on);
+  }, [bodyRef]); // eslint-disable-line react-hooks/exhaustive-deps
+  const count = (msgs?.length ?? 0) + live.length;
+  const prevCount = useRef(0);
+  useEffect(() => {
+    if (msgs == null) return;
+    const grew = count > prevCount.current;
+    if (stick.current || atEndBefore.current) { end.current?.scrollIntoView({ block: 'end' }); stick.current = false; setNewer(0); }
+    else if (grew) setNewer((n) => n + (count - prevCount.current));
+    prevCount.current = count;
+  }, [count, msgs]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const on = () => { stick.current = true; }; window.addEventListener('brain:sent', on); return () => window.removeEventListener('brain:sent', on); }, []);
 
   const runs = useMemo(() => {
     const out = [];
@@ -249,6 +297,7 @@ function Thread({ id, s, who, ctx, ev, reports = [], lastRun = null }) {
         </button>
       ))}
       <div ref={end} />
+      {newer > 0 && <button className="newer-pill" onClick={() => { end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }); setNewer(0); }}>새 내용 {newer} ↓</button>}
     </div>
   );
 }
@@ -309,6 +358,7 @@ function Reply({ s, ctx }) {
     try {
       const r = cc ? await api.controlSession(s.session, { message: text.trim() }) : await api.send(s.id, text.trim());
       setText('');
+      window.dispatchEvent(new Event('brain:sent'));
       setMsg({ text: `→ ${r?.when ?? s.delivery?.when ?? '보냈어요'}` });
       ctx.refresh(); ctx.reloadSessions?.();
     } catch (e) { setMsg({ text: e.message, err: true }); } finally { setBusy(false); }
@@ -329,7 +379,10 @@ function Reply({ s, ctx }) {
           disabled={blocked}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
-          placeholder={blocked ? (s.actions?.note ?? '이 세션엔 지시를 보낼 수 없어요') : closed ? `${s.task.status}된 작업 — 보내면 다시 이어서 합니다` : `${s.task?.dept ?? '세션'}에게 이어 시키기…`}
+          placeholder={blocked ? (s.actions?.note ?? '이 세션엔 지시를 보낼 수 없어요') : closed ? `${s.task.status}된 작업 — 보내면 다시 이어서 합니다`
+            : s.source === '바깥' && s.run?.state === '쉬는중' ? '적어 두면 다음에 앱에서 말할 때 함께 전달돼요'
+              : s.source === '바깥' && ['작업중', '응답없음'].includes(s.run?.state) ? '이번 턴이 끝나기 전에 전달돼요'
+                : `${s.task?.dept ?? '세션'}에게 이어 시키기…`}
           aria-label="이어 시키기"
         />
         <button className="sendbtn" onClick={send} disabled={!text.trim() || busy || blocked} title="보내기 (Enter)"><Icon name="up" size={15} /></button>

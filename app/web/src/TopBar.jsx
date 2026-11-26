@@ -35,10 +35,15 @@ export function TopBar({ ctx, onSearch }) {
         {item && <><i>/</i><button className="crumb-item" onClick={() => (item.panel ? ctx.open(item.id) : null)} title={item.title}>{item.title}</button></>}
       </nav>
 
-      <button className={`pill ${mine ? 'warn' : 'quiet'}`} onClick={() => go({ view: 'desk', dept: null })} title="데스크에서 내 차례 보기">
+      <button className={`pill ${mine ? 'warn' : 'quiet'}`} onClick={() => go({ view: 'desk', dept: null, f: 'mine' })} title="데스크에서 내 차례 보기">
         <span className="dot" style={{ '--c': mine ? 'var(--s-wait, var(--warn))' : 'var(--faint)' }} />내 차례 <b>{mine}</b>
       </button>
-      <button className={`pill ${live ? '' : 'quiet'}`} onClick={() => go({ view: 'desk', dept: null })} title="데스크에서 돌아가는 세션 보기">
+      {ctx.freshCount > 0 && (
+        <button className="pill" onClick={() => go({ view: 'desk', dept: null, f: 'fresh' })} title="데스크에서 새 답 보기 · 다음 새 답 바로 열기 Alt+A">
+          <span className="dot" style={{ '--c': 'var(--s-done, var(--ok))' }} />새 답 <b>{ctx.freshCount}</b>
+        </button>
+      )}
+      <button className={`pill ${live ? '' : 'quiet'}`} onClick={() => go({ view: 'desk', dept: null, f: 'live' })} title="데스크에서 돌아가는 세션 보기">
         <span className="dot" style={{ '--c': live ? 'var(--s-work, var(--accent))' : 'var(--faint)' }} />돌아가는 중 <b>{live}</b>
       </button>
 

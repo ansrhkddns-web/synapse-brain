@@ -1,6 +1,7 @@
 // 왼쪽 맨 끝 아이콘 줄 + 사이드바 "작업" 보기 (원본의 프로젝트 목록):
 //   부서마다 열린 작업을 바로 늘어놓고 상태 배지(선택 필요·작업 중·New), 아래에 최근 작업 10개.
 //   작업을 누르면 오른쪽 패널에 연다(Ctrl은 문서 탭).
+import { useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { Kind } from './TaskBits.jsx';
 import { OPEN_STATUSES, shortTime } from './util.js';
@@ -24,7 +25,7 @@ export function Rail({ ctx, collapsed = false, onExpand }) {
   return (
     <nav className="rail" aria-label="보기">
       {item('desk', 'home', '데스크', 1)}
-      <button className="rail-btn" onClick={() => go({ view: 'desk', dept: null })} title={`내 차례 ${mine} — 데스크에서 보기`} aria-label={`내 차례 ${mine}`}>
+      <button className="rail-btn" onClick={() => go({ view: 'desk', dept: null, f: 'mine' })} title={`내 차례 ${mine} — 데스크에서 보기`} aria-label={`내 차례 ${mine}`}>
         <Icon name="check" size={17} />{mine > 0 && <b className="rail-badge">{mine}</b>}
       </button>
       <span className="rail-sep" />
@@ -46,7 +47,7 @@ function Badge({ t, pending }) {
   if (pending) return <span className="wbadge warn">선택 필요</span>;
   if (t.runtime?.phase === '실행') return <span className="wbadge acc"><i />작업 중</span>;
   if (t.runtime?.phase === '대기열') return <span className="wbadge num">대기열</span>;
-  if (Date.now() - toMs(t.created) < NEW_MS) return <span className="wbadge new">New</span>;
+  if (Date.now() - toMs(t.created) < NEW_MS) return <span className="wbadge new">새 작업</span>;
   if (t.status === '검수') return <span className="wbadge ok">검수</span>;
   if (t.status === '대기예약') return <span className="wbadge num">예약</span>;
   return <span className="wtime">{shortTime(t.updated)}</span>;
@@ -69,7 +70,7 @@ function deptBadge(list, ctx) {
   if (list.some((t) => ctx.pendingByTask[t.id])) return <span className="wbadge warn">선택 필요</span>;
   if (list.some((t) => t.runtime?.phase === '실행')) return <span className="wbadge acc"><i />작업 중</span>;
   const fresh = list.filter((t) => Date.now() - toMs(t.created) < NEW_MS).length;
-  if (fresh) return <span className="wbadge new">New {fresh}</span>;
+  if (fresh) return <span className="wbadge new">새 작업 {fresh}</span>;
   return null;
 }
 
@@ -79,6 +80,21 @@ export function WorkList({ ctx, needle }) {
   const rank = (t) => (ctx.pendingByTask[t.id] ? 0 : t.runtime?.phase === '실행' ? 1 : t.status === '검수' ? 2 : 3);
   const recent = [...state.tasks].filter(match).sort((a, b) => String(b.updated).localeCompare(String(a.updated))).slice(0, 10);
   const view = route.view === 'doc' ? 'desk' : route.view;
+  // 찾는 중이면 부서 묶음 대신 한 목록 — 끝난 것까지 전부, 30개씩 (편의성 고도화 3.10)
+  const [more, setMore] = useState(30);
+  useEffect(() => { setMore(30); }, [needle]);
+  if (needle) {
+    const hits = state.tasks.filter(match).sort((a, b) => rank(a) - rank(b) || String(b.updated).localeCompare(String(a.updated)));
+    return (
+      <div className="work">
+        <div className="tree-head"><span>찾은 작업</span><span>{hits.length}</span></div>
+        {hits.length === 0 && <div className="empty-line">제목·번호로는 없어요.</div>}
+        {hits.slice(0, more).map((t) => <Row key={t.id} t={t} ctx={ctx} sub />)}
+        {hits.length > more && <button className="wmore" onClick={() => setMore((n) => n + 30)}>{hits.length - more}개 더 보기</button>}
+        <button className="wmore" onClick={() => ctx.openPalette?.(needle)}>본문에서 찾기 — Ctrl+K</button>
+      </div>
+    );
+  }
   return (
     <div className="work">
       {state.depts.map((d) => {

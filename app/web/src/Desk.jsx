@@ -9,7 +9,9 @@ import { Icon } from './icons.jsx';
 import { DecisionCard } from './DocPage.jsx';
 import { CopyButton, SessionCard, hm, sinceText } from './SessionCard.jsx';
 import { KIND } from './TimelineView.jsx';
-import { OPEN_STATUSES, isToday, plain } from './util.js';
+import { OPEN_STATUSES, isToday, plain, useWidth } from './util.js';
+import { BackToApp } from './SessionCard.jsx';
+import { useToday, TODAY } from './TodayCards.jsx';
 import { actionItems, liveSessions, unseenAnswers, useSeen, ANSWER_KINDS } from './useSessions.js';
 import { Dashboard, GaugeStrip, RANGES } from './Dashboard.jsx';
 
@@ -23,17 +25,6 @@ const pad = (n) => String(n).padStart(2, '0');
 const KIND_TONE = { 결정: 'wait', 권한: 'wait', 입력대기: 'wait', 승인: 'wait', 실패: 'err', 멈춤의심: 'err', 검수: 'done', 새답: 'done' };
 const KIND_LABEL = { 결정: '결정', 권한: '권한 요청', 입력대기: '입력 대기', 승인: '승인 기다림', 실패: '실패', 멈춤의심: '멈춤 의심', 검수: '답 왔음', 새답: '답 왔음' };
 
-function useWidth(ref) {
-  const [w, setW] = useState(1200);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(([e]) => setW(e.contentRect.width));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [ref]);
-  return w;
-}
 function useClock() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 15_000); return () => clearInterval(t); }, []);
@@ -47,7 +38,7 @@ export function Desk({ ctx, dept = null, tab = null }) {
   const root = useRef(null);
   const narrow = useWidth(root) < 720;
   const now = useClock();
-  const [seen] = useSeen();
+  const [seen, , unmark] = useSeen();
   const [showSeen, setShowSeen] = useState(false);
   const { state } = ctx;
   const taskOf = (id) => (id ? state.tasks.find((t) => t.id === id) : null);
@@ -63,6 +54,22 @@ export function Desk({ ctx, dept = null, tab = null }) {
   const live = liveSessions(sessions);
   const sessionOf = (taskId) => (ctx.sessions ?? []).find((s) => s.id === taskId);
 
+  const focus = ctx.route.f;
+  useEffect(() => {
+    if (!focus || dash) return undefined;
+    const t = setTimeout(() => {
+      const el = document.getElementById(`desk-${focus}`);
+      if (el) {
+        el.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+        el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+      }
+      ctx.patchRoute?.({ f: null });
+    }, 60);
+    return () => clearTimeout(t);
+  }, [focus, dash]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toF = (f) => ctx.go({ view: 'desk', dept, f });
+  const todoOn = !dept || dept === TODAY.dept;
+
   const deptInfo = dept ? state.depts.find((d) => d.name === dept) : null;
   const units = dept ? (state.units ?? []).filter((u) => u.dept === dept) : [];
 
@@ -77,10 +84,10 @@ export function Desk({ ctx, dept = null, tab = null }) {
           {deptInfo?.summary && <p className="desk-sum">{deptInfo.summary}</p>}
         </div>
         <div className="desk-nums" aria-label="지금 상태">
-          <Num label="내 차례" n={mine.length} tone={mine.length ? 'wait' : ''} />
-          <Num label="새 답" n={fresh.length} tone={fresh.length ? 'done' : ''} />
-          <Num label="돌아가는 중" n={live.length} tone={live.length ? 'work' : ''} />
-          <Num label="오늘 끝남" n={state.doneToday ?? 0} />
+          <Num label="내 차례" n={mine.length} tone={mine.length ? 'wait' : ''} onClick={() => toF('mine')} />
+          <Num label="새 답" n={fresh.length} tone={fresh.length ? 'done' : ''} onClick={() => toF('fresh')} />
+          <Num label="돌아가는 중" n={live.length} tone={live.length ? 'work' : ''} onClick={() => toF('live')} />
+          <Num label="오늘 끝남" n={state.doneToday ?? 0} onClick={() => ctx.go({ view: 'timeline', dept, date: ymd(new Date()) })} />
         </div>
       </header>
 
@@ -113,26 +120,27 @@ export function Desk({ ctx, dept = null, tab = null }) {
       {dash ? <Dashboard ctx={ctx} dept={dept} narrow={narrow} live={live.length} range={range} toNow={() => ctx.go({ view: 'desk', dept, tab: null })} /> : (<>
       <div className="desk-grid">
         <div className="desk-col left">
-          <section className="desk-sec">
+          <section className="desk-sec" id="desk-mine">
             <h2 className="desk-h">내 차례 <span className="mono">{mine.length}</span></h2>
             {loading ? <div className="desk-empty">불러오는 중…</div>
               : mine.length === 0 ? <div className="desk-empty">지금 내가 할 일이 없어요. 세션이 결정을 올리거나 답을 끝내면 여기에 뜹니다.</div>
                 : <div className="desk-list">{mine.map((x) => <ActionCard key={x.key} x={x} ctx={ctx} task={taskOf(x.task)} />)}</div>}
           </section>
-          <section className="desk-sec">
-            <h2 className="desk-h">새 답 <span className="mono">{fresh.length}</span></h2>
+          {todoOn && <TodoStrip ctx={ctx} />}
+          <section className="desk-sec" id="desk-fresh">
+            <h2 className="desk-h">새 답 <span className="mono">{fresh.length}</span>{fresh.length > 0 && <><span className="grow" /><button className="sc-link" onClick={() => ctx.nextAnswer?.()} title="Alt+A">첫 답 열기 →</button></>}</h2>
             {!loading && fresh.length === 0 && <div className="desk-empty">새로 온 답이 없어요. 세션이 턴을 끝내면 여기에 올라옵니다.</div>}
             <div className="desk-list">
               {fresh.map((x) => <AnswerCard key={x.key} x={x} ctx={ctx} s={sessionOf(x.task)} unseen />)}
               {read.length > 0 && (
                 <button className="desk-fold" onClick={() => setShowSeen((v) => !v)}>{showSeen ? '본 것 접기' : `본 것 ${read.length}개`}</button>
               )}
-              {showSeen && read.map((x) => <AnswerCard key={x.key} x={x} ctx={ctx} s={sessionOf(x.task)} />)}
+              {showSeen && read.map((x) => <AnswerCard key={x.key} x={x} ctx={ctx} s={sessionOf(x.task)} onUnsee={() => unmark(x.task)} />)}
             </div>
           </section>
         </div>
         <div className="desk-col right">
-          <section className="desk-sec">
+          <section className="desk-sec" id="desk-live">
             <h2 className="desk-h">돌아가는 중 <span className="mono">{live.length}</span></h2>
             {loading ? <div className="desk-empty">불러오는 중…</div>
               : live.length === 0 ? (
@@ -163,15 +171,16 @@ function useRoll(n) {
   }, [n]);
   return v;
 }
-function Num({ label, n, tone }) {
+function Num({ label, n, tone, onClick }) {
   const v = useRoll(n);
   return (
-    <div className={`desk-num ${tone ? `s-${tone}` : ''}`}>
+    <button className={`desk-num ${tone ? `s-${tone}` : ''}`} onClick={onClick} title={`${label} 보기`}>
       <b key={n} className="roll">{v.toLocaleString('ko-KR')}</b>
       <span>{label}</span>
-    </div>
+    </button>
   );
 }
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 // 내 차례 한 장: 결정·권한은 카드 안에서 답하고, 입력 대기는 앱으로 안내, 승인·실패는 공정 버튼, 멈춤 의심은 멈추기
 function ActionCard({ x, ctx, task }) {
@@ -211,10 +220,11 @@ function ActionCard({ x, ctx, task }) {
         <>
           {x.body && <div className="sc-now warn"><span className="sc-k">기다림</span><span>{x.body}</span></div>}
           <div className="desk-wait">
-            {folder && <span title={x.cwd}>폴더 <b>{folder}</b></span>}
-            {x.session && <span>세션 <span className="mono">{x.session.slice(0, 8)}</span> <CopyButton text={x.session} label="id 복사" /></span>}
+            {folder && <span title={`${x.cwd} — 누르면 전체 경로 복사`}>폴더 <CopyButton text={x.cwd} label={folder} /></span>}
+            {x.session && <span className="sc-quiet">세션 <span className="mono">{x.session.slice(0, 8)}</span></span>}
           </div>
-          <div className="sc-note">Claude 앱에서 이 세션을 찾아 답하세요.</div>
+          <div className="sc-chips"><BackToApp title={task?.title ?? x.title} primary /></div>
+          <div className="sc-note">앱에서 이 제목으로 찾아 답하세요.</div>
         </>
       )}
 
@@ -227,7 +237,7 @@ function ActionCard({ x, ctx, task }) {
           <div className="sc-chips">
             {x.kind === '승인' && <button className="sc-chip primary" disabled={busy} onClick={() => act(() => api.processApprove(x.process, note.trim()), '→ 승인 — 다음 단계로 넘겼어요')}>승인</button>}
             <button className="sc-chip" disabled={busy} onClick={() => act(() => api.processRetry(x.process, note.trim()), '→ 같은 단계를 다시 돌려요')}>다시 돌리기</button>
-            {x.task && <button className="sc-chip" onClick={(e) => ctx.pick(x.task, e)}>결과 보기</button>}
+            {x.task && <button className="sc-chip" onClick={(e) => ctx.pick(x.task, e, { tab: 'result' })}>결과 보기</button>}
             <button className="sc-chip" onClick={(e) => ctx.pick(x.process, e)}>공정 열기</button>
           </div>
         </>
@@ -248,13 +258,56 @@ function ActionCard({ x, ctx, task }) {
 }
 
 // 새 답 한 장: 세션 카드(확인 완료 · 다시… 칩)를 그대로 쓰고, 세션 목록에 없으면 간단한 카드
-function AnswerCard({ x, ctx, s, unseen = false }) {
-  if (s) return <SessionCard s={s} ctx={ctx} answer={x.answer} unseen={unseen} onOpen={(e) => ctx.pick(x.task, e)} />;
+function AnswerCard({ x, ctx, s, unseen = false, onUnsee = null }) {
+  const openRes = (e) => ctx.pick(x.task, e, { tab: 'result' });
+  const unsee = onUnsee && <button className="sc-chip" onClick={(e) => { e.stopPropagation(); onUnsee(); }} title="새 답 목록으로 되돌립니다">안 본 것으로</button>;
+  if (s) return <SessionCard s={s} ctx={ctx} answer={x.answer} unseen={unseen} onOpen={openRes} extra={unsee} />;
   return (
-    <div className="sc compact t-done clickable" role="button" tabIndex={0} onClick={(e) => ctx.pick(x.task, e)}>
+    <div className="sc compact t-done clickable" role="button" tabIndex={0} onClick={openRes}>
       <div className="sc-top"><i className="sc-dot" aria-hidden /><div className="sc-title"><span>{x.title}</span></div>{unseen && <span className="sc-new">새 답</span>}<span className="sc-id mono">{x.task}</span></div>
       <div className="sc-sub"><span className="sc-state s-done">답 왔음</span><span>{x.body}</span><span className="grow" />{x.at && <span className="sc-quiet">{sinceText(x.at)}</span>}</div>
     </div>
+  );
+}
+
+// 오늘 할 일 띠 (편의성 고도화 3.3): 일정비서의 마감 지남·오늘 마감·오늘 할 일·확인 못 한 것 중 지울 수 있는 것 6줄.
+//   네모를 누르면 완료로 지우고 8초 동안 되돌리기. 제목을 누르면 그 할 일 패널
+const TODO_KEYS = ['overdue', 'dueToday', 'todo', 'missed'];
+function TodoStrip({ ctx }) {
+  const [v, reload] = useToday(ctx);
+  const [busy, setBusy] = useState(null);
+  const [gone, setGone] = useState(() => new Set());
+  const rows = [];
+  for (const s of v?.sections ?? []) {
+    if (!TODO_KEYS.includes(s.key)) continue;
+    for (const e of s.entries) for (const c of e.items ?? [e]) if (c.clearable && !gone.has(c.id)) rows.push({ ...c, sec: s.short });
+  }
+  const done = async (c) => {
+    setBusy(c.id);
+    try {
+      await api.todayDone(c.id);
+      setGone((g) => new Set(g).add(c.id));
+      ctx.offerUndo?.({ text: `「${plain(c.title, 30)}」 완료`, run: async () => { await api.todayDone(c.id, true); setGone((g) => { const n = new Set(g); n.delete(c.id); return n; }); reload(); }, ms: 8000 });
+      ctx.refresh();
+    } catch (e) { window.alert(e.message); } finally { setBusy(null); }
+  };
+  if (v == null) return null;
+  return (
+    <section className="desk-sec desk-todo" id="desk-todo">
+      <h2 className="desk-h">오늘 할 일 <span className="mono">{rows.length}</span><span className="grow" /><button className="sc-link" onClick={() => ctx.open(`하위:${TODAY.dept}/${TODAY.unit}`)}>일정비서 →</button></h2>
+      {rows.length === 0 ? <div className="desk-empty">지울 할 일이 없어요.</div> : (
+        <ul className="todo-rows">
+          {rows.slice(0, 6).map((c) => (
+            <li key={c.id} className={c.late ? 'late' : ''}>
+              <button className="tbox" disabled={busy === c.id} onClick={() => done(c)} aria-label="완료로 지우기" title="완료로 지우기" />
+              <button className="todo-t" onClick={(e) => ctx.pick(`todo:${c.id}`, e)} title={c.title}>{c.title}</button>
+              <span className={`todo-m ${c.late ? 'tc-late' : ''}`}>{c.due ? `마감 ${c.dueLabel}` : c.sec}</span>
+            </li>
+          ))}
+          {rows.length > 6 && <li className="todo-more"><button className="sc-link" onClick={() => ctx.open(`하위:${TODAY.dept}/${TODAY.unit}`)}>나머지 {rows.length - 6}개 →</button></li>}
+        </ul>
+      )}
+    </section>
   );
 }
 

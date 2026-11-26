@@ -1,4 +1,5 @@
 // 화면 공용: 상태 이름, 시간 표시, 링크 풀기
+import { useEffect, useState } from 'react';
 
 export const STATUS = {
   결정대기: { label: '내 결정', tone: 'warn' },
@@ -84,3 +85,29 @@ export const pctTag = (task, pending) => {
   const s = STATUS[task.status];
   return { cls: s?.tone ?? '', text: s?.label ?? task.status };
 };
+
+// ── 화면 폭 훅 (편의성 고도화 3.1): 창 폭 규칙은 useMedia, 그 영역의 실제 폭은 useWidth
+export function useMedia(query) {
+  const get = () => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(query).matches : false);
+  const [on, setOn] = useState(get);
+  useEffect(() => {
+    if (!window.matchMedia) return undefined;
+    const m = window.matchMedia(query);
+    const fn = () => setOn(m.matches);
+    fn();
+    m.addEventListener('change', fn);
+    return () => m.removeEventListener('change', fn);
+  }, [query]);
+  return on;
+}
+export function useWidth(ref, initial = 1200) {
+  const [w, setW] = useState(initial);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(([e]) => setW(e.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return w;
+}

@@ -12,9 +12,18 @@ const SRC = { Asana: 'asana', 슬랙: 'slack', 지시방: 'order', 두뇌: 'brai
 
 function Card({ c, ctx }) {
   const done = c.box === 'x';
+  const [busy, setBusy] = useState(false);
+  const can = c.clearable || (done && c.undo);
+  const toggle = async () => {
+    if (!can || busy) return;
+    setBusy(true);
+    try { await api.todayDone(c.id, !c.clearable); ctx.refresh(); } catch (e) { window.alert(e.message); } finally { setBusy(false); }
+  };
   return (
     <div className={`tcard ${done ? 'done' : ''} ${c.late ? 'late' : ''}`}>
-      <span className={`tbox ${c.box == null ? 'dot' : done ? 'on' : ''}`} aria-label={c.box == null ? '진행 중' : done ? '끝남' : '할 일'}>{done && <Icon name="check" size={11} />}</span>
+      {can
+        ? <button className={`tbox ${done ? 'on' : ''}`} disabled={busy} onClick={toggle} aria-label={done ? '되살리기' : '완료로 지우기'} title={done ? '되살리기' : '완료로 지우기'}>{done && <Icon name="check" size={11} />}</button>
+        : <span className={`tbox ${c.box == null ? 'dot' : done ? 'on' : ''}`} aria-label={c.box == null ? '진행 중' : done ? '끝남' : '할 일'}>{done && <Icon name="check" size={11} />}</span>}
       <div className="tc-main">
         <div className="tc-title">
           {c.label && <b className="tc-label">{c.label}</b>}
@@ -47,6 +56,19 @@ function Group({ g, ctx }) {
       <div className="tg-items">{g.items.map((c, i) => <Card key={i} c={c} ctx={ctx} />)}</div>
     </div>
   );
+}
+
+// 데스크 「오늘 할 일」 띠가 쓰는 오늘 목록 (ctx.tick마다 다시)
+export function useToday(ctx, on = true) {
+  const [v, setV] = useState(null);
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (!on) return undefined;
+    let alive = true;
+    api.today().then((d) => alive && setV(d)).catch(() => alive && setV((x) => x ?? { sections: [] }));
+    return () => { alive = false; };
+  }, [ctx.tick, on, n]);
+  return [v, () => setN((x) => x + 1)];
 }
 
 export function TodayCards({ ctx, body = null }) {

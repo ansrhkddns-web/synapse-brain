@@ -547,7 +547,7 @@ button.card:hover { border-color: var(--line-3); background: var(--surface-2); }
 .live-host .cm-completionDetail { font: 500 11px var(--f-mono); color: var(--faint); margin-left: 10px; font-style: normal; }
 .live-host .cm-panels { background: var(--surface-2); color: var(--text-2); border-color: var(--line); }
 .live.source .cm-editor { font-family: var(--f-mono); font-size: 13px; }
-.layout-doc { grid-template-columns: minmax(0, 1fr) 300px; }
+@media (min-width: 1101px) { .layout-doc { grid-template-columns: minmax(0, 1fr) 300px; } }   /* 좁은 창은 한 열 (편의성 고도화 3.1 — 위 1100px 규칙을 덮던 것) */
 
 /* 하위 항목 */
 .kind.k-하위 i { width: 9px; height: 8px; border-radius: 2px; background: transparent; box-shadow: inset 0 0 0 1.5px var(--c, var(--muted)); }
@@ -1698,3 +1698,36 @@ button.lkind.on { opacity: 1; box-shadow: inset 0 0 0 1px var(--c); }
 .lsk span { grid-column: 1 / 3; font-size: 11.5px; line-height: 1.4; color: var(--faint); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 @media (max-width: 1100px) { .lflow { grid-template-columns: repeat(2, minmax(0, 1fr)); } .lflow-arrow { display: none; } }
+
+/* ── 좁은 창 틀 (편의성 고도화 3.1) — 창 폭 1100px 이하. 넓은 창 배치는 건드리지 않는다 ── */
+.shell.narrow, .shell.narrow.has-panel, .shell.narrow.has-panel.side-off { grid-template-columns: 44px minmax(0, 1fr); }
+.shell.narrow > .main { grid-column: 2; grid-row: 2; }
+.shell.narrow > .side { grid-column: 1; grid-row: 2; position: relative; z-index: 30; overflow: visible; visibility: visible; }
+.shell.narrow.has-panel .side { visibility: visible; }
+/* 패널은 가운데 칸을 덮는다 — 가운데는 밑에 그대로 살아 있어 닫으면 스크롤 자리가 남는다 */
+.shell.narrow > .inspector { grid-column: 2; grid-row: 2; z-index: 15; border-left: 0; }
+.shell.narrow .insp-grip { display: none; }
+/* 펼친 사이드바는 레일 오른쪽에 겹쳐 뜬다 (가운데를 밀지 않음) */
+.shell.narrow.side-float .side-col { position: absolute; left: 44px; top: 0; bottom: 0; width: 264px; background: var(--bg); border-right: 1px solid var(--line-2); box-shadow: var(--shadow-2); z-index: 31; }
+.side-scrim { position: fixed; inset: 0; z-index: 25; }
+.shell.narrow .brand { width: auto; }
+.insp-back { font-size: 12.5px; color: var(--text-2); padding: 2px 8px 2px 4px; border-radius: 6px; }
+.insp-back:hover { background: var(--surface-2); color: var(--text); }
+
+/* 되돌리기 줄 (3.7) */
+.undo-bar { position: fixed; left: 56px; bottom: calc(var(--sb-h) + 10px); z-index: 40; display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line-2); box-shadow: var(--shadow-2); font-size: 13px; color: var(--text-2); animation: undo-in 150ms var(--ease) both; }
+.undo-bar .err { color: var(--s-err-text); }
+@keyframes undo-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .undo-bar { animation: none; } }
+
+/* 좁은 창: 새 일 막대를 알약으로 접음 (편의성 고도화 3.2) · 연결 그래프 접기 (3.1) */
+.cmdbar-wrap.folded { justify-content: flex-end; }
+.cmd-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--surface); color: var(--text); box-shadow: var(--shadow-2); font: 600 13px var(--f-ui); cursor: pointer; }
+.cmd-pill:hover { border-color: var(--accent, var(--line-2)); }
+.cmd-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.graph-tog { display: block; margin: 2px 0 8px auto; font-size: 12px; }
+button.tbox { background: transparent; cursor: pointer; } button.tbox.on { background: var(--s-done); }
+/* 보드 좁은 영역: 상태 탭 + 세로 목록 (편의성 고도화 3.9) */
+.board-tabs { display: flex; max-width: 100%; overflow-x: auto; margin-bottom: 12px; height: 30px; }
+.board-list { display: flex; flex-direction: column; gap: 8px; }
+.col.flash { border-radius: 10px; }

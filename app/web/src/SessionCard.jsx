@@ -67,6 +67,24 @@ export function CopyButton({ text, label = '복사' }) {
   return <button className="sc-copy" onClick={copy} title={text}>{done ? '복사됨' : label}</button>;
 }
 
+// 바깥 세션으로 돌아가기 (편의성 고도화 3.4): 세션 제목을 복사하고 claude:// 로 Claude 앱을 앞으로 부른다.
+//   이 PC에서 확인함(11/26): claude:// 는 떠 있는 Claude 창을 앞으로 가져오고 새 창을 열지 않는다. 특정 세션을 바로 여는 주소는 없어 제목으로 찾게 한다
+export function BackToApp({ title, primary = false }) {
+  const [done, setDone] = useState(false);
+  const go = async (e) => {
+    e.stopPropagation();
+    const t = String(title ?? '').trim();
+    try { if (t) await navigator.clipboard.writeText(t); } catch { if (t) window.prompt('세션 제목 — 앱에서 붙여 넣어 찾기', t); }
+    setDone(true); setTimeout(() => setDone(false), 2000);
+    try { window.location.href = 'claude://'; } catch { /* 앱을 못 부르면 복사만 */ }
+  };
+  return (
+    <button className={`sc-chip ${primary ? 'primary' : ''}`} onClick={go} title={`세션 제목을 복사하고 Claude 앱을 앞으로 — ${title ?? ''}`}>
+      {done ? '제목 복사됨 — 앱에서 붙여 넣어 찾기' : 'Claude 앱 열기'}
+    </button>
+  );
+}
+
 // 칩·판정 동작 묶음 — 카드와 결과 탭이 같이 쓴다. 회신 한 줄은 서버가 준 when을 그대로, 오류(409 등)도 서버 말을 그대로
 export function useCardActions(s, ctx, answer) {
   const [busy, setBusy] = useState(false);
@@ -109,7 +127,12 @@ export function useCardActions(s, ctx, answer) {
     }
     if (name === '확인 완료') {
       if (!ans) return setMsg({ text: '판정할 답이 아직 없어요', err: true });
-      return run(async () => { await api.review(id, '완료', ans); return '→ 완료로 확인했어요'; });
+      return run(async () => {
+        await api.review(id, '완료', ans);
+        // 6초 동안 되돌리기 (편의성 고도화 3.7) — 입력 창 없이 검수로 되돌린다
+        ctx.offerUndo?.({ text: `${id} 완료로 확인`, run: async () => { await api.setStatus(id, '검수', '확인 완료 되돌림'); ctx.refresh?.(); ctx.reloadSessions?.(); } });
+        return '→ 완료로 확인했어요';
+      });
     }
     if (name === '다시…') { setAgain((v) => (v === '다시' ? null : '다시')); return undefined; }
     if (name === '승인') return run(async () => { await api.processApprove(process); return '→ 승인 — 다음 단계로 넘겼어요'; });
@@ -195,6 +218,7 @@ export function SessionCard({ s, ctx, variant = 'compact', answer = null, readOn
   const full = variant === 'full';
   useTicker(full ? 1000 : 10000);
   const a = useCardActions(s, ctx, answer);
+  const [openLast, setOpenLast] = useState(false);   // 패널 머리의 마지막 답: 기본 3줄 (편의성 고도화 3.8)
   if (!s) return null;
   const tone = toneOf(s);
   const { task, run } = s;
@@ -236,10 +260,15 @@ export function SessionCard({ s, ctx, variant = 'compact', answer = null, readOn
         </div>
       )}
       {run.notice && run.state === '입력대기' && <div className="sc-now warn"><span className="sc-k">기다림</span><span>{run.notice}</span></div>}
-      {run.lastText && ['쉬는중', '끝남', '관측없음'].includes(run.state) && <div className={`sc-last ${full ? '' : 'clip'}`}><span className="sc-k">마지막 답</span><span>{lastPlain(run.lastText, full)}</span></div>}
+      {run.lastText && ['쉬는중', '끝남', '관측없음'].includes(run.state) && (
+        <div className={`sc-last ${full ? (openLast ? '' : 'clip3') : 'clip'}`}>
+          <span className="sc-k">마지막 답</span><span className="sc-lt">{lastPlain(run.lastText, full)}</span>
+          {full && run.lastText.length > 120 && <button className="linkbtn sc-more" onClick={(e) => { e.stopPropagation(); setOpenLast((v) => !v); }}>{openLast ? '접기' : '펼치기'}</button>}
+        </div>
+      )}
       {run.progress && <Progress runtime={{ progress: run.progress, stalled: run.state === '응답없음' }} compact />}
       <Delivery s={s} ctx={ctx} />
-      {!readOnly && <ChipRow s={s} a={a} extra={extra} />}
+      {!readOnly && <ChipRow s={s} a={a} extra={s.source === '바깥' && run.state !== '끝남' ? <>{extra}<BackToApp title={title} /></> : extra} />}
       {readOnly && extra && <div className="sc-chips">{extra}</div>}
       <div className="sc-foot">
         {s.actions?.note && <span className="sc-note">{readOnly && s.id.startsWith('cc:') ? '첫 말이 들어오면 작업이 됩니다 — 지금은 보기만' : s.actions.note}</span>}

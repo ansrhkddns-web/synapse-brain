@@ -89,7 +89,15 @@ export function useSeen() {
     if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete next[k];
     seenStore.write(next);
   }, []);
-  return [seen, mark];
+  // 「안 본 것으로」 (편의성 고도화 3.5)
+  const unmark = useCallback((id) => {
+    const cur = seenStore.read();
+    if (!(id in cur)) return;
+    const next = { ...cur };
+    delete next[id];
+    seenStore.write(next);
+  }, []);
+  return [seen, mark, unmark];
 }
 
 const draftStore = jsonStore('brain.draft');

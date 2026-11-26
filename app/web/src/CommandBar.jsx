@@ -1,5 +1,5 @@
 // 아래 명령 막대: 새 일 전용 (부서·하위 항목·예약). 이어서 시키기는 오른쪽 패널 입력창이 맡는다
-import { forwardRef, useEffect, useState } from 'react';
+import { forwardRef, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Icon } from './icons.jsx';
 
@@ -18,7 +18,37 @@ export const CommandBar = forwardRef(function CommandBar({ ctx, dept }, ref) {
 
   useEffect(() => { if (dept) setTarget(dept); }, [dept]);
   useEffect(() => { setUnit(''); }, [target]);
+  // 좁은 창에선 「＋ 새 일」 알약으로 접어 둔다. 누르거나 focusCommand(N)로 펼치고, 비어 있는 채 빠져나가면 다시 접는다 (편의성 고도화 3.2)
+  const [open, setOpen] = useState(false);
+  const wrap = useRef(null);
+  useEffect(() => {
+    if (!ctx.narrow || !ref || typeof ref === 'function') return undefined;
+    const el = ref.current;
+    if (!el) return undefined;
+    const on = () => setOpen(true);
+    el.addEventListener('focus', on);
+    return () => el.removeEventListener('focus', on);
+  });
+  useEffect(() => { if (open && ctx.narrow) ref?.current?.focus?.(); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 바깥을 누르면(비어 있을 때) 접는다 — 초점 이동만으론 놓치는 경우가 있어 같이 본다
+  useEffect(() => {
+    if (!open || !ctx.narrow) return undefined;
+    const on = (e) => { if (!wrap.current?.contains(e.target) && !text.trim() && !sched) setOpen(false); };
+    document.addEventListener('pointerdown', on);
+    return () => document.removeEventListener('pointerdown', on);
+  }, [open, ctx.narrow, text, sched]);
   if (route.view === 'graph') return null;
+  const collapsed = ctx.narrow && !open && !text.trim() && !sched;
+  const fold = (e) => { if (!ctx.narrow || text.trim() || sched) return; if (e && wrap.current?.contains(e.relatedTarget)) return; setOpen(false); };
+  if (collapsed) {
+    return (
+      <div className="cmdbar-wrap folded">
+        <button className="cmd-pill" onClick={() => { setOpen(true); setTimeout(() => ref?.current?.focus(), 0); }} title="새 일 시키기 (N)"><Icon name="plus" size={13} />새 일</button>
+        {/* 접혀 있어도 N 단축키가 이 칸에 초점을 줄 수 있게 숨은 입력 칸을 둔다 */}
+        <textarea ref={ref} className="cmd-hidden" tabIndex={-1} aria-hidden onFocus={() => setOpen(true)} value="" readOnly />
+      </div>
+    );
+  }
 
   const submit = async () => {
     if (!text.trim() || busy || (sched && !when.trim())) return;
@@ -33,7 +63,7 @@ export const CommandBar = forwardRef(function CommandBar({ ctx, dept }, ref) {
   };
 
   return (
-    <div className="cmdbar-wrap">
+    <div className="cmdbar-wrap" ref={wrap} onBlur={fold} onKeyDown={(e) => { if (e.key === 'Escape' && ctx.narrow && !text.trim() && !sched) { setOpen(false); e.currentTarget.querySelector('textarea')?.blur(); } }}>
       <div className="cmdbar">
         {err && <div className="err">{err}</div>}
         {sched && (

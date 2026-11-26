@@ -102,10 +102,12 @@ export function createSessions({ store, runner, hooks, external, activity = null
     a.stop = live && (source === '두뇌' || hooked);
     a.review = ['검수'].includes(task.status) || (source === '바깥' && task.status === '실행중' && st === '쉬는중');
     const pub = artifacts > 0 ? ['지금 게시'] : [];
+    // 쉬는 바깥 세션: 계속·지금 게시는 다음에 앱에서 말할 때까지 안 돌아서 칩으로 두지 않는다 (편의성 고도화 3.12 — 입력창으로 적어 둘 수는 있음)
+    const nudge = canSend && !(source === '바깥' && st === '쉬는중');
     if (st === '작업중' || st === '응답없음') a.chips = [...(canSend ? ['계속', '한국어로', ...pub] : []), ...(a.stop ? ['멈추기'] : [])];
     else if (st === '입력대기') a.chips = a.stop ? ['멈추기'] : [];
-    else if (a.review) a.chips = ['확인 완료', '다시…', ...(canSend ? ['계속', ...pub] : [])];
-    else if (canSend && st !== '결정대기') a.chips = ['계속', ...pub];
+    else if (a.review) a.chips = ['확인 완료', '다시…', ...(nudge ? ['계속', ...pub] : [])];
+    else if (nudge && st !== '결정대기') a.chips = ['계속', ...pub];
     if (source === '바깥') {
       a.note = !hooked ? '훅이 연결되지 않은 세션 — 보기만 됩니다(앱에서 새로 열면 지시·멈추기가 됩니다)'
         : st === '작업중' ? '이번 턴이 끝나기 전에 전달'
@@ -144,7 +146,7 @@ export function createSessions({ store, runner, hooks, external, activity = null
         id: `cc:${h.id}`, session: h.id, source: '바깥', task: null,
         run: { state, label: STATE[state] ?? state, now: h.now, tool: h.tool, lastText: h.lastText, lastAnswer: h.lastAnswer, startedAt: null, lastAt: h.lastAt, quietSec: Math.round(quiet / 1000), observedAt: h.lastAt, notice: h.notice, progress: null, cwd: h.cwd, tokensToday: tok?.get(h.id) ?? null },
         delivery: h.delivery,
-        actions: { send: true, stop: ['작업중', '입력대기', '응답없음'].includes(state), review: false, run: false, chips: state === '작업중' ? ['계속', '멈추기'] : ['계속'], note: '첫 말이 들어오면 작업 기록이 됩니다' },
+        actions: { send: true, stop: ['작업중', '입력대기', '응답없음'].includes(state), review: false, run: false, chips: state === '작업중' ? ['계속', '멈추기'] : state === '쉬는중' ? [] : ['계속'], note: '첫 말이 들어오면 작업 기록이 됩니다' },
       });
     }
     return out;

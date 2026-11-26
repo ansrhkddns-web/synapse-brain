@@ -6,7 +6,8 @@ import { Sidebar } from './Sidebar.jsx';
 import { StatusBar } from './StatusBar.jsx';
 import { Overview } from './Overview.jsx';
 import { Desk } from './Desk.jsx';
-import { useSessions, liveSessions } from './useSessions.js';
+import { useSessions, liveSessions, useSeen, unseenAnswers, actionItems } from './useSessions.js';
+import { useMedia } from './util.js';
 import { SynapseField } from './SynapseField.jsx';
 import { DocPage } from './DocPage.jsx';
 import { setLinkInfo } from './Markdown.jsx';
@@ -27,6 +28,33 @@ const MapView = lazy(() => import('./MapView.jsx').then((m) => ({ default: m.Map
 //   #/overview  예전 개요 (남겨 둠)
 //   + ?p=W-261030-004  오른쪽 패널에 연 작업 (가운데 보기와 같이 뜬다)  ?p=cc:<세션 id>  작업 기록 전 바깥 세션(읽기 전용)
 //   ?p=inbox  결재함 · ?p=activity  PC 작업 (P0에선 그대로 둔다)
+//   + ?t=result  패널 탭(chat|result|log|doc)  ?f=fresh  데스크에서 갈 묶음(mine|fresh|todo|live, 쓰고 나면 뗌)  ?s=검수  보드 상태 (편의성 고도화 3.5·3.6·3.9)
+const TABS = ['chat', 'result', 'log', 'doc'];
+const FOCUS = ['mine', 'fresh', 'todo', 'live'];
+export const BOARD_STATUS = ['결정대기', '실행중', '대기예약', '검수', '완료'];
+// 되돌리기 줄: 6초 동안 「되돌리기」. 누르면 run() — 성공하면 "되돌렸어요" 1.5초, 실패하면 서버 말 4초 (편의성 고도화 3.7)
+function UndoBar({ undo, onDone }) {
+  const [phase, setPhase] = useState({ k: 'offer' });
+  useEffect(() => { setPhase({ k: 'offer' }); }, [undo.at]);
+  useEffect(() => {
+    const ms = phase.k === 'offer' ? (undo.ms ?? 6000) : phase.k === 'done' ? 1500 : phase.k === 'err' ? 4000 : null;
+    if (ms == null) return undefined;
+    const t = setTimeout(onDone, ms);
+    return () => clearTimeout(t);
+  }, [phase, undo.at, onDone]);
+  const run = async () => {
+    setPhase({ k: 'busy' });
+    try { await undo.run(); setPhase({ k: 'done' }); } catch (e) { setPhase({ k: 'err', msg: e.message }); }
+  };
+  return (
+    <div className="undo-bar" role="status">
+      {phase.k === 'done' ? <span>되돌렸어요</span>
+        : phase.k === 'err' ? <span className="err">{phase.msg}</span>
+          : <><span>{undo.text}</span><button className="linkbtn" onClick={run} disabled={phase.k === 'busy'}>되돌리기</button></>}
+    </div>
+  );
+}
+
 function parseRoute() {
   const [path, query = ''] = location.hash.replace(/^#\/?/, '').split('?');
   const h = decodeURIComponent(path);
@@ -48,11 +76,14 @@ function parseRoute() {
     : view === 'dept' && arg ? (arg.endsWith('/dash') ? { view: 'desk', dept: arg.slice(0, -5), tab: 'dash' } : { view: 'desk', dept: arg })
       : ['graph', 'board', 'timeline', 'map', 'calendar', 'overview'].includes(view) ? { view, dept: arg }
         : { view: 'desk' };
-  return { ...r, panel, ...(r.view === 'timeline' && date ? { date } : {}) };
+  const t = TABS.includes(qs.get('t')) && panel ? qs.get('t') : null;
+  const f = FOCUS.includes(qs.get('f')) && r.view === 'desk' ? qs.get('f') : null;
+  const st = BOARD_STATUS.includes(qs.get('s')) && r.view === 'board' ? qs.get('s') : null;
+  return { ...r, panel, ...(r.view === 'timeline' && date ? { date } : {}), ...(t ? { t } : {}), ...(f ? { f } : {}), ...(st ? { s: st } : {}) };
 }
 const toHash = (r) => (r.view === 'doc' ? `#/doc/${encodeURIComponent(r.name)}`
   : ['graph', 'board', 'timeline', 'map', 'calendar', 'overview'].includes(r.view) ? `#/${r.view === 'graph' ? 'memory' : r.view}${r.dept ? `/${encodeURIComponent(r.dept)}` : ''}`
-    : r.dept ? `#/dept/${encodeURIComponent(r.dept)}${r.tab === 'dash' ? '/dash' : ''}` : r.tab === 'dash' ? '#/dash' : '#/') + (() => { const q = [r.view === 'timeline' && r.date && `date=${r.date}`, r.panel && `p=${encodeURIComponent(r.panel)}`].filter(Boolean).join('&'); return q ? `?${q}` : ''; })();
+    : r.dept ? `#/dept/${encodeURIComponent(r.dept)}${r.tab === 'dash' ? '/dash' : ''}` : r.tab === 'dash' ? '#/dash' : '#/') + (() => { const q = [r.view === 'timeline' && r.date && `date=${r.date}`, r.view === 'board' && BOARD_STATUS.includes(r.s) && `s=${encodeURIComponent(r.s)}`, r.view === 'desk' && FOCUS.includes(r.f) && `f=${r.f}`, r.panel && `p=${encodeURIComponent(r.panel)}`, r.panel && TABS.includes(r.t) && `t=${r.t}`].filter(Boolean).join('&'); return q ? `?${q}` : ''; })();
 
 const store = {
   get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
@@ -81,6 +112,14 @@ export function App() {
     try { localStorage.setItem('brain.sideOff', n ? '1' : '0'); } catch { /* 없어도 됨 */ }
     return n;
   }), []);
+  // 좁은 창(1100px 이하): 사이드바는 기본 접힘, 펼치면 겹쳐 뜬다(그때뿐). 패널은 가운데를 덮는다 (편의성 고도화 3.1)
+  const narrow = useMedia('(max-width: 1100px)');
+  const [floatSide, setFloatSide] = useState(false);
+  const sideCollapsed = narrow ? !floatSide : sideOff;
+  const toggleSide = useCallback(() => { if (narrow) setFloatSide((v) => !v); else setSideOff((v) => !v); }, [narrow, setSideOff]);
+  useEffect(() => { if (!narrow) setFloatSide(false); }, [narrow]);
+  // 되돌리기 줄 (확인 완료 뒤 6초) — { text, run, at }
+  const [undo, setUndo] = useState(null);
   const [preview, setPreview] = useState(null);   // { name, x, y } — Ctrl+마우스 미리보기
   const [panelW, setPanelW] = useState(() => Number(store.get('brain.panel.w', 440)) || 440);
   useEffect(() => { store.set('brain.panel.w', String(panelW)); }, [panelW]);
@@ -95,9 +134,12 @@ export function App() {
   // 보기를 바꿔도 오른쪽 패널은 그대로 둔다 (panel을 따로 주면 그것으로)
   const routeRef = useRef(route);
   routeRef.current = route;
-  const go = useCallback((r) => { location.hash = toHash({ panel: routeRef.current.panel, ...r }); }, []);
-  const inspect = useCallback((id) => { location.hash = toHash({ ...routeRef.current, panel: id }); }, []);
-  const closePanel = useCallback(() => { location.hash = toHash({ ...routeRef.current, panel: null }); }, []);
+  const go = useCallback((r) => { location.hash = toHash({ panel: routeRef.current.panel, t: routeRef.current.t, ...r }); }, []);
+  // 패널 열기: opts.tab이면 그 탭으로 (새 답에서 열면 결과 탭 — 편의성 고도화 3.5)
+  const inspect = useCallback((id, opts = {}) => { location.hash = toHash({ ...routeRef.current, f: null, panel: id, t: opts.tab ?? null }); }, []);
+  const closePanel = useCallback(() => { location.hash = toHash({ ...routeRef.current, f: null, panel: null, t: null }); }, []);
+  // 주소를 기록 없이 고친다 (탭 바꿈·f 떼기)
+  const patchRoute = useCallback((r) => { history.replaceState(null, '', toHash({ ...routeRef.current, ...r })); setRoute(parseRoute()); }, []);
 
   // 문서 탭: 그냥 열면 지금 탭을 바꾸고, Ctrl(⌘)·가운데 클릭이면 새 탭 (옵시디언과 같음)
   const [tabs, setTabs] = useState(() => { try { return JSON.parse(store.get('brain.tabs', '[]')); } catch { return []; } });
@@ -121,7 +163,9 @@ export function App() {
   }, [docName]);
   const open = useCallback((name, opts = {}) => { newTab.current = !!opts.newTab; go({ view: 'doc', name }); }, [go]);
   // 작업을 누르면: 그냥은 오른쪽 패널에, Ctrl(⌘)이면 문서 탭으로
-  const pick = useCallback((id, e) => { if (e?.ctrlKey || e?.metaKey || e?.button === 1) open(id, { newTab: true }); else inspect(id); }, [open, inspect]);
+  const pick = useCallback((id, e, opts) => { if (e?.ctrlKey || e?.metaKey || e?.button === 1) open(id, { newTab: true }); else inspect(id, opts); }, [open, inspect]);
+  // 좁은 창: 보기를 옮기면 겹쳐 뜬 사이드바를 닫는다
+  useEffect(() => { setFloatSide(false); }, [route.view, route.name, route.panel, route.dept]);
   const closeTab = useCallback((name) => {
     setTabs((t) => {
       const i = t.indexOf(name);
@@ -189,38 +233,64 @@ export function App() {
     const onKey = (e) => {
       const k = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && k === 'k') { e.preventDefault(); setPalette((v) => !v); }
-      else if ((e.ctrlKey || e.metaKey) && k === '\\') { e.preventDefault(); setSideOff((v) => !v); }
+      else if ((e.ctrlKey || e.metaKey) && k === '\\') { e.preventDefault(); toggleSide(); }
+      else if (e.altKey && k === 'a') { e.preventDefault(); nextAnswer.current?.(); }
       else if (e.altKey && ['1', '2', '3', '4', '5'].includes(k)) { e.preventDefault(); go({ view: ['desk', 'map', 'board', 'timeline', 'graph'][+k - 1], dept: route.dept }); }
       else if ((e.ctrlKey || e.metaKey) && k === '.') { e.preventDefault(); if (routeRef.current.panel) closePanel(); else inspect('inbox'); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [go, route.dept, closePanel, inspect]);
+  }, [go, route.dept, closePanel, inspect, toggleSide]);
+
+  // 새 답(안 본 것)·내 차례 — 상단 알약·창 제목·Alt+A가 같이 쓴다
+  const [seen] = useSeen();
+  const fresh = useMemo(() => unseenAnswers(desk.attention, seen), [desk.attention, seen]);
+  const mineN = useMemo(() => actionItems(desk.attention).length, [desk.attention]);
+  const nextAnswer = useRef(null);
+  nextAnswer.current = () => { const x = fresh[0]; if (x?.task) inspect(x.task, { tab: 'result' }); };
+  useEffect(() => {
+    const bits = [mineN && `내 차례 ${mineN}`, fresh.length && `새 답 ${fresh.length}`].filter(Boolean);
+    document.title = bits.length ? bits.join(' · ') : 'SYNAPSE BRAIN';
+  }, [mineN, fresh.length]);
+  const offerUndo = useCallback((u) => setUndo({ ...u, at: Date.now() }), []);
 
   const ctx = useMemo(() => {
     if (!state) return null;
     const pendingByTask = {};
     for (const d of state.pending) (pendingByTask[linkTarget(d.task)] ??= []).push(d);
     return {
-      state, graph, live, tick, go, open, refresh, route, inspect, closePanel, pick,
+      state, graph, live, tick, go, open, refresh, route, inspect, closePanel, pick, patchRoute, narrow, offerUndo, freshCount: fresh.length, mineCount: mineN,
+      nextAnswer: () => nextAnswer.current?.(),
       // 데스크: 세션 통합 조회 · 내 차례 · 칩 글 (5초 + 서버 사건)
       sessions: desk.sessions, attention: desk.attention, chips: desk.chips, reloadSessions: desk.soon,
       deptColor: Object.fromEntries(state.depts.map((d) => [d.name, d.color])),
       pendingByTask,
       focusCommand: () => cmdRef.current?.focus(),
-      openPalette: () => setPalette(true),
+      openPalette: (q) => setPalette(typeof q === 'string' ? { q } : true),
+      closeSide: () => setFloatSide(false),
       preview: (name, x, y) => setPreview((p) => (p?.name === name ? p : { name, x, y })),
       hidePreview: () => setPreview(null),
     };
-  }, [state, graph, live, tick, go, open, refresh, route, inspect, closePanel, pick, desk.sessions, desk.attention, desk.chips, desk.soon]);
+  }, [state, graph, live, tick, go, open, refresh, route, inspect, closePanel, pick, patchRoute, narrow, offerUndo, fresh.length, mineN, desk.sessions, desk.attention, desk.chips, desk.soon]);
 
+  const escRef = useRef({});
+  escRef.current = { palette: !!palette, preview: !!preview, floatSide, narrow };
   // 페이지가 바뀌거나 Esc면 미리보기를 닫는다
   useEffect(() => { setPreview(null); }, [route.view, route.name, route.dept]);
   useEffect(() => {
-    const esc = (e) => { if (e.key === 'Escape') setPreview(null); };
+    // Esc 차례: 팔레트(자기가 닫음) → 미리보기 → 겹친 사이드바 → (좁은 창) 패널. 입력 칸·한글 조합 중이면 패널은 안 닫음
+    const esc = (e) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      if (escRef.current.palette) return;
+      if (escRef.current.preview) { setPreview(null); return; }
+      if (escRef.current.floatSide) { setFloatSide(false); return; }
+      const el = document.activeElement;
+      if (el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return;
+      if (escRef.current.narrow && routeRef.current.panel) closePanel();
+    };
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
-  }, []);
+  }, [closePanel]);
 
   if (!ctx) {
     return <div className="boot">{error ? <>서버에 연결할 수 없음 — {error}<br />app 폴더에서 npm start</> : '불러오는 중…'}</div>;
@@ -228,9 +298,10 @@ export function App() {
 
   const dept = route.dept ?? null;
   return (
-    <div className={`shell ${sideOff ? 'side-off' : ''} ${route.panel ? 'has-panel' : ''}`} style={{ '--panel-w': `${panelW}px` }}>
+    <div className={`shell ${sideCollapsed ? 'side-off' : ''} ${route.panel ? 'has-panel' : ''} ${narrow ? 'narrow' : ''} ${narrow && floatSide ? 'side-float' : ''}`} style={{ '--panel-w': `${panelW}px` }}>
       <TopBar ctx={ctx} onSearch={() => setPalette(true)} />
-      <Sidebar ctx={ctx} collapsed={sideOff} onToggle={() => setSideOff((v) => !v)} />
+      <Sidebar ctx={ctx} collapsed={sideCollapsed} onToggle={toggleSide} />
+      {narrow && floatSide && <div className="side-scrim" onClick={() => setFloatSide(false)} aria-hidden />}
       <main className="main">
         {/* 시냅스 망은 앱에 하나 — 탭을 옮겨도 같은 망, 같은 신호가 이어서 흐른다. 지도·기억은 자기 그림이 있어 숨김 */}
         <SynapseField depts={state?.depts ?? []} sessions={liveSessions(ctx.sessions ?? [])} off={route.view === 'map' || route.view === 'graph' || route.view === 'doc'} />
@@ -253,7 +324,8 @@ export function App() {
       </main>
       {route.panel && <Inspector key={route.panel} id={route.panel} ctx={ctx} onResize={setPanelW} width={panelW} />}
       <StatusBar ctx={ctx} connected={connected} theme={theme} onTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))} />
-      {palette && <Palette ctx={ctx} onClose={() => setPalette(false)} />}
+      {palette && <Palette ctx={ctx} initial={palette?.q ?? ''} onClose={() => setPalette(false)} />}
+      {undo && <UndoBar undo={undo} onDone={() => setUndo(null)} />}
       {preview && <PreviewPopover at={preview} ctx={ctx} onClose={() => setPreview(null)} />}
     </div>
   );

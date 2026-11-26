@@ -336,7 +336,7 @@ function Ahead({ d, ctx, dept, narrow, toNow }) {
         {a.pipeline.map((p, i) => (
           <span key={p.status} className="pipe-step">
             {i > 0 && <span className="pipe-arrow">▸</span>}
-            <button className={`pipe-chip${p.n ? '' : ' zero'}`} onClick={() => ctx.go({ view: 'board', dept })}>{p.status} <b className="mono">{p.n}</b></button>
+            <button className={`pipe-chip${p.n ? '' : ' zero'}`} onClick={() => ctx.go({ view: 'board', dept, s: p.status })}>{p.status} <b className="mono">{p.n}</b></button>
           </span>
         ))}
         <span className="grow" />

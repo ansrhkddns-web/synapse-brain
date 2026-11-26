@@ -7,8 +7,8 @@ import { Kind } from './TaskBits.jsx';
 // 참고 문서(시냅스)는 경로가 길어서 dir·md로만
 const short = (n) => (n.type === '폴더' ? 'dir' : n.type === '참고' ? 'md' : n.id);
 
-export function Palette({ ctx, onClose }) {
-  const [q, setQ] = useState('');
+export function Palette({ ctx, onClose, initial = '' }) {
+  const [q, setQ] = useState(initial);
   const [hits, setHits] = useState([]);
   const [sel, setSel] = useState(0);
   const input = useRef(null);
@@ -27,6 +27,19 @@ export function Palette({ ctx, onClose }) {
     try { recentIds = JSON.parse(localStorage.getItem('brain.recent') ?? '[]'); } catch { /* 없음 */ }
     const recent = needle ? [] : recentIds.filter((id) => byId.has(id)).slice(0, 6)
       .map((id) => ({ group: '최근', label: byId.get(id).title, meta: short(byId.get(id)), key: id, run: () => ctx.open(id), node: byId.get(id) }));
+    // 바로 가기 (편의성 고도화 3.11): 자주 가는 묶음. alias는 찾을 때만 쓰는 다른 이름
+    const quick = [
+      { label: '내 차례 보기', alias: '결정 권한 할일 mine', meta: ctx.mineCount ? `${ctx.mineCount}건` : '데스크', run: () => ctx.go({ view: 'desk', dept: null, f: 'mine' }), icon: 'check' },
+      { label: '새 답 보기', alias: '답 결과 검수 fresh', meta: ctx.freshCount ? `${ctx.freshCount}건` : '데스크', run: () => ctx.go({ view: 'desk', dept: null, f: 'fresh' }), icon: 'doc' },
+      { label: '다음 새 답 열기', alias: '답 결과 next', meta: 'Alt A', run: () => ctx.nextAnswer?.(), icon: 'doc' },
+      { label: '오늘 할 일', alias: '투두 todo 마감 일정', meta: '데스크', run: () => ctx.go({ view: 'desk', dept: null, f: 'todo' }), icon: 'check' },
+      { label: '일정비서 문서', alias: '비서실 일정 today', meta: '비서실', run: () => ctx.open('하위:비서실/일정비서'), icon: 'doc' },
+      { label: '대시보드', alias: 'dash 차트 토큰 지표', meta: '#/dash', run: () => ctx.go({ view: 'desk', dept: null, tab: 'dash' }), icon: 'board' },
+      { label: '결재함', alias: 'inbox 결정 승인', meta: '패널', run: () => ctx.inspect('inbox'), icon: 'check' },
+      { label: 'PC 작업·알림', alias: 'activity 알림 pc', meta: '패널', run: () => ctx.inspect('activity'), icon: 'clock' },
+      { label: '세무달력', alias: 'calendar 세금 신고', meta: '#/calendar', run: () => ctx.go({ view: 'calendar' }), icon: 'clock' },
+    ].map((x) => ({ ...x, group: '바로 가기' }))
+      .filter((x) => !needle || `${x.label} ${x.alias}`.toLowerCase().includes(needle));
     const nav = [
       { group: '이동', label: '데스크', meta: 'Alt 1', run: () => ctx.go({ view: 'desk' }), icon: 'home' },
       { group: '이동', label: '예전 개요', meta: '#/overview', run: () => ctx.go({ view: 'overview' }), icon: 'home' },
@@ -45,7 +58,7 @@ export function Palette({ ctx, onClose }) {
     const seen = new Set([...docs, ...recent].map((d) => d.key ?? d.meta));
     const body = hits.filter((h) => !seen.has(h.name)).slice(0, 8)
       .map((h) => ({ group: '본문', label: h.title, meta: h.name, sub: h.snippet, run: () => ctx.open(h.name), node: { type: h.type } }));
-    return [...recent, ...nav, ...docs, ...body];
+    return [...recent, ...quick, ...nav, ...docs, ...body];
   }, [q, hits, ctx]);
 
   useEffect(() => { setSel(0); }, [q]);

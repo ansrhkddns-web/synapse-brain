@@ -81,9 +81,10 @@ test('바깥 세션: 세션 조회 → 새 답 → 대화·증거 → 판정(답
     const e = (await api('GET', `/api/tasks/${id}/evidence`)).json;
     assert.deepEqual(e.artifacts.map((a) => a.url), ['https://claude.ai/artifact/Zz9']);
     assert.equal(e.lastAnswer, mine.answer);
-    // 증거를 읽은 뒤엔 "지금 게시" 칩이 보인다
+    // 쉬는 바깥 세션엔 계속·지금 게시 칩을 두지 않는다 (다음에 앱에서 말할 때까지 안 돌아서 — 편의성 고도화 3.12). 확인 완료·다시…는 남는다
     s = (await api('GET', '/api/sessions')).json.find((x) => x.id === id);
-    assert.ok(s.actions.chips.includes('지금 게시'));
+    assert.ok(!s.actions.chips.includes('지금 게시') && !s.actions.chips.includes('계속'));
+    assert.ok(s.actions.chips.includes('확인 완료'));
 
     // 판정: 옛 답이면 409, 이유 없는 다시는 400, 다시 → 세션에 전달(접수) · 두 번 보내도 한 번
     assert.equal((await api('POST', `/api/tasks/${id}/review`, { verdict: '완료', answer: 'h-old' })).status, 409);

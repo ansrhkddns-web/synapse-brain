@@ -13,10 +13,16 @@ export function RightSidebar({ ctx, doc, name }) {
   const [pane, setPane] = useState(() => { try { return localStorage.getItem(KEY) || 'links'; } catch { return 'links'; } });
   useEffect(() => { try { localStorage.setItem(KEY, pane); } catch { /* 저장 못 해도 됨 */ } }, [pane]);
   const center = name === 'CLAUDE' ? 'CLAUDE' : name;
+  // 연결 그래프 접기 (편의성 고도화 3.1): 좁은 창은 기본 접힘. 접혀 있으면 그래프 코드를 아예 불러오지 않는다
+  const [graphOpen, setGraphOpen] = useState(() => { try { const v = localStorage.getItem('brain.doc.graph'); return v == null ? !ctx.narrow : v === '1'; } catch { return !ctx.narrow; } });
+  const toggleGraph = () => setGraphOpen((v) => { try { localStorage.setItem('brain.doc.graph', v ? '0' : '1'); } catch { /* 없어도 됨 */ } return !v; });
 
   return (
     <aside className="rside">
-      <Suspense fallback={<div className="aside-box"><div className="aside-title"><span>연결 그래프</span></div><div className="localgraph" /></div>}><LocalGraph ctx={ctx} center={center} /></Suspense>
+      {graphOpen
+        ? <Suspense fallback={<div className="aside-box"><div className="aside-title"><span>연결 그래프</span></div><div className="localgraph" /></div>}><LocalGraph ctx={ctx} center={center} /></Suspense>
+        : null}
+      <button className="linkbtn graph-tog" onClick={toggleGraph} aria-expanded={graphOpen}>{graphOpen ? '연결 그래프 접기' : '연결 그래프 펼치기'}</button>
       <div className="rtabs" role="tablist">
         <button role="tab" className={pane === 'links' ? 'on' : ''} onClick={() => setPane('links')} title="연결"><Icon name="link" size={13} />연결</button>
         <button role="tab" className={pane === 'outline' ? 'on' : ''} onClick={() => setPane('outline')} title="개요"><Icon name="doc" size={13} />개요</button>
