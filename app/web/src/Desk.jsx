@@ -4,7 +4,7 @@
 //   가운데 영역 폭이 720px보다 좁으면 한 열로 쌓는다 (창 폭이 아니라 이 영역의 실제 폭)
 //   머리 아래 탭 두 개: 「지금」(#/) · 「대시보드」(#/dash) — 앱을 열면 늘 지금. 지금 탭에는 오늘 계기 띠 한 줄만 (Dashboard.jsx)
 import { useEffect, useRef, useState } from 'react';
-import { api } from './api.js';
+import { api, openSetup } from './api.js';
 import { Icon } from './icons.jsx';
 import { DecisionCard } from './DocPage.jsx';
 import { CopyButton, SessionCard, hm, sinceText } from './SessionCard.jsx';
@@ -24,6 +24,26 @@ const WEEK = '일월화수목금토';
 const pad = (n) => String(n).padStart(2, '0');
 const KIND_TONE = { 결정: 'wait', 권한: 'wait', 입력대기: 'wait', 승인: 'wait', 실패: 'err', 멈춤의심: 'err', 검수: 'done', 새답: 'done' };
 const KIND_LABEL = { 결정: '결정', 권한: '권한 요청', 입력대기: '입력 대기', 승인: '승인 기다림', 실패: '실패', 멈춤의심: '멈춤 의심', 검수: '답 왔음', 새답: '답 왔음' };
+
+// 처음 세팅 이어하기 줄 (설계서 7.8): 「나중에 계속」으로 미뤘고 그만 보기를 안 눌렀을 때만. 상태는 App이 받은 것(ctx.setup)
+const SETUP_STEP = { start: '시작', ai: 'AI 연결', chief: '관제실', depts: '부서', finish: '마무리' };
+function SetupNudge({ ctx }) {
+  const s = ctx.setup;
+  const [hide, setHide] = useState(false);
+  if (hide || s?.mode !== 'later' || s.state?.nudge === false) return null;
+  const step = SETUP_STEP[s.state?.step] ?? '시작';
+  const stop = async () => {
+    setHide(true);
+    try { await api.setupSave({ nudge: false }); ctx.reloadSetup?.(); } catch { /* 다음에 다시 뜨면 그때 */ }
+  };
+  return (
+    <div className="emptybox" style={{ padding: '10px 14px', marginBottom: 12 }}>
+      <span>처음 세팅이 <b>{step}</b> 단계에서 멈춰 있어요.</span>
+      <button className="btn sm" onClick={() => openSetup()}>이어서 하기</button>
+      <button className="linkbtn" onClick={stop}>그만 보기</button>
+    </div>
+  );
+}
 
 function useClock() {
   const [now, setNow] = useState(() => new Date());
@@ -75,6 +95,7 @@ export function Desk({ ctx, dept = null, tab = null }) {
 
   return (
     <div className={`desk ${narrow ? 'one' : ''}`} ref={root}>
+      {!dept && <SetupNudge ctx={ctx} />}
       <header className="desk-head">
         <div className="desk-when">
           <div className="desk-crumb">

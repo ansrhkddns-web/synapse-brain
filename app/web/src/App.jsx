@@ -23,9 +23,12 @@ import { Inspector } from './Inspector.jsx';
 // 그래프(WebGL)는 열 때만 불러온다
 const GraphView = lazy(() => import('./GraphView.jsx').then((m) => ({ default: m.GraphView })));
 const MapView = lazy(() => import('./MapView.jsx').then((m) => ({ default: m.MapView })));
+// 처음 세팅 마법사도 열 때만 (평소 번들을 키우지 않는다)
+const SetupWizard = lazy(() => import('./setup/SetupWizard.jsx').then((m) => ({ default: m.SetupWizard })));
+const SETUP_ONLY = ['ai', 'depts'];
 
 // 주소: #/ 데스크  #/dash 데스크의 대시보드 탭  #/dept/비서(데스크를 부서로 거름)  #/dept/비서/dash  #/doc/W-261030-001  #/map  #/board  #/timeline  #/memory(기억 = 그래프 보기, #/graph도 됨)
-//   #/overview  예전 개요 (남겨 둠)
+//   #/overview  예전 개요 (남겨 둠)  #/setup 처음 세팅  #/setup/ai · #/setup/depts 그 단계만
 //   + ?p=W-261030-004  오른쪽 패널에 연 작업 (가운데 보기와 같이 뜬다)  ?p=cc:<세션 id>  작업 기록 전 바깥 세션(읽기 전용)
 //   ?p=inbox  결재함 · ?p=activity  PC 작업 (P0에선 그대로 둔다)
 //   + ?t=result  패널 탭(chat|result|log|doc)  ?f=fresh  데스크에서 갈 묶음(mine|fresh|todo|live, 쓰고 나면 뗌)  ?s=검수  보드 상태 (편의성 고도화 3.5·3.6·3.9)
@@ -69,6 +72,7 @@ function parseRoute() {
     return !Number.isNaN(d.getTime()) && `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` === v ? v : null;
   })();
   const [view0, ...rest] = h.split('/');
+  if (view0 === 'setup') return { view: 'setup', only: SETUP_ONLY.includes(rest[0]) ? rest[0] : null, panel: null };
   const view = view0 === 'memory' ? 'graph' : view0;   // 기억 = 그래프 보기
   const arg = rest.join('/') || null;
   const r = view === 'doc' && arg ? { view: 'doc', name: arg }
@@ -81,7 +85,7 @@ function parseRoute() {
   const st = BOARD_STATUS.includes(qs.get('s')) && r.view === 'board' ? qs.get('s') : null;
   return { ...r, panel, ...(r.view === 'timeline' && date ? { date } : {}), ...(t ? { t } : {}), ...(f ? { f } : {}), ...(st ? { s: st } : {}) };
 }
-const toHash = (r) => (r.view === 'doc' ? `#/doc/${encodeURIComponent(r.name)}`
+const toHash = (r) => (r.view === 'setup' ? `#/setup${SETUP_ONLY.includes(r.only) ? `/${r.only}` : ''}` : r.view === 'doc' ? `#/doc/${encodeURIComponent(r.name)}`
   : ['graph', 'board', 'timeline', 'map', 'calendar', 'overview'].includes(r.view) ? `#/${r.view === 'graph' ? 'memory' : r.view}${r.dept ? `/${encodeURIComponent(r.dept)}` : ''}`
     : r.dept ? `#/dept/${encodeURIComponent(r.dept)}${r.tab === 'dash' ? '/dash' : ''}` : r.tab === 'dash' ? '#/dash' : '#/') + (() => { const q = [r.view === 'timeline' && r.date && `date=${r.date}`, r.view === 'board' && BOARD_STATUS.includes(r.s) && `s=${encodeURIComponent(r.s)}`, r.view === 'desk' && FOCUS.includes(r.f) && `f=${r.f}`, r.panel && `p=${encodeURIComponent(r.panel)}`, r.panel && TABS.includes(r.t) && `t=${r.t}`].filter(Boolean).join('&'); return q ? `?${q}` : ''; })();
 
@@ -124,6 +128,15 @@ export function App() {
   const [panelW, setPanelW] = useState(() => Number(store.get('brain.panel.w', 440)) || 440);
   useEffect(() => { store.set('brain.panel.w', String(panelW)); }, [panelW]);
   const cmdRef = useRef(null);
+  // 처음 세팅 상태 (설계서 2.4): 처음 한 번 받고, 처음 실행이며 #/로 들어왔으면 #/setup으로. 옛 서버면 조용히 평소 화면
+  const [setup, setSetup] = useState(null);
+  const setupAuto = useRef(false);
+  const loadSetup = useCallback(() => api.setupStatus().then((s) => { setSetup(s); return s; }).catch(() => null), []);
+  useEffect(() => {
+    loadSetup().then((s) => {
+      if (s?.firstRun && (!location.hash || location.hash === '#' || location.hash === '#/')) { setupAuto.current = true; location.hash = '#/setup'; }
+    });
+  }, [loadSetup]);
 
   useEffect(() => { document.documentElement.dataset.theme = theme; store.set('brain.theme', theme); }, [theme]);
   useEffect(() => {
@@ -231,6 +244,7 @@ export function App() {
   // 단축키: Ctrl+K 팔레트, Ctrl+\ 사이드바, Alt+1~5 보기 (데스크·지도·보드·기록·기억), Ctrl+. 패널
   useEffect(() => {
     const onKey = (e) => {
+      if (routeRef.current.view === 'setup') return;   // 처음 세팅 중에는 평소 단축키를 쉰다 (마법사가 Alt+←/→를 쓴다)
       const k = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && k === 'k') { e.preventDefault(); setPalette((v) => !v); }
       else if ((e.ctrlKey || e.metaKey) && k === '\\') { e.preventDefault(); toggleSide(); }
@@ -253,6 +267,16 @@ export function App() {
     document.title = bits.length ? bits.join(' · ') : 'SYNAPSE BRAIN';
   }, [mineN, fresh.length]);
   const offerUndo = useCallback((u) => setUndo({ ...u, at: Date.now() }), []);
+  // 마법사에서 나가기: 처음 실행 흐름이면 데스크, 톱니·팔레트·+로 왔으면 들어오기 전 주소. 나갈 때 상태·지도를 다시 받는다
+  const exitSetup = useCallback((to) => {
+    let from = null;
+    try { from = sessionStorage.getItem('brain.setup.from'); sessionStorage.removeItem('brain.setup.from'); } catch { /* 없어도 됨 */ }
+    const back = setupAuto.current || !from || from.startsWith('#/setup') ? '#/' : from;
+    setupAuto.current = false;
+    location.hash = typeof to === 'string' && to ? to : back;
+    refresh(true);
+    loadSetup();
+  }, [refresh, loadSetup]);
 
   const ctx = useMemo(() => {
     if (!state) return null;
@@ -260,6 +284,7 @@ export function App() {
     for (const d of state.pending) (pendingByTask[linkTarget(d.task)] ??= []).push(d);
     return {
       state, graph, live, tick, go, open, refresh, route, inspect, closePanel, pick, patchRoute, narrow, offerUndo, freshCount: fresh.length, mineCount: mineN,
+      setup, reloadSetup: loadSetup,
       nextAnswer: () => nextAnswer.current?.(),
       // 데스크: 세션 통합 조회 · 내 차례 · 칩 글 (5초 + 서버 사건)
       sessions: desk.sessions, attention: desk.attention, chips: desk.chips, reloadSessions: desk.soon,
@@ -271,7 +296,7 @@ export function App() {
       preview: (name, x, y) => setPreview((p) => (p?.name === name ? p : { name, x, y })),
       hidePreview: () => setPreview(null),
     };
-  }, [state, graph, live, tick, go, open, refresh, route, inspect, closePanel, pick, patchRoute, narrow, offerUndo, fresh.length, mineN, desk.sessions, desk.attention, desk.chips, desk.soon]);
+  }, [state, graph, live, tick, go, open, refresh, route, inspect, closePanel, pick, patchRoute, narrow, offerUndo, fresh.length, mineN, desk.sessions, desk.attention, desk.chips, desk.soon, setup, loadSetup]);
 
   const escRef = useRef({});
   escRef.current = { palette: !!palette, preview: !!preview, floatSide, narrow };
@@ -291,6 +316,15 @@ export function App() {
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
   }, [closePanel]);
+
+  // 처음 세팅은 평소 틀(사이드바·패널·명령 막대) 없이 창 전체를 쓴다
+  if (route.view === 'setup') {
+    return (
+      <Suspense fallback={<div className="boot">처음 세팅 불러오는 중…</div>}>
+        <SetupWizard only={route.only ?? null} theme={theme} onTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))} onExit={exitSetup} />
+      </Suspense>
+    );
+  }
 
   if (!ctx) {
     return <div className="boot">{error ? <>서버에 연결할 수 없음 — {error}<br />app 폴더에서 npm start</> : '불러오는 중…'}</div>;

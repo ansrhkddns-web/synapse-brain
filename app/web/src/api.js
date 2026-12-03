@@ -18,7 +18,8 @@ async function call(method, url, body) {
       if (r.ok) throw new Error('서버 응답을 읽지 못함');
       json = {};
     }
-    if (!r.ok) throw new Error(json.error || `${r.status} ${r.statusText}`);
+    // 상태 코드를 오류에 붙인다 — 처음 세팅 화면이 409(그 사이 문서가 바뀜)를 따로 다룬다
+    if (!r.ok) throw Object.assign(new Error(json.error || `${r.status} ${r.statusText}`), { status: r.status });
     return json;
   } catch (e) {
     if (e?.name === 'AbortError') throw new Error('서버 응답이 30초 넘게 없음');
@@ -91,8 +92,36 @@ export const api = {
   notifyTest: () => call('POST', '/api/notify/test', {}),
   processItem: (id, item, go, slug) => call('POST', `/api/processes/${enc(id)}/item`, { item, go, slug: slug || undefined }),
   stopProgram: (key) => call('POST', '/api/activity/programs/stop', { key }),
+  // 처음 세팅 (docs/처음세팅/2_설계서_페이블.md 4절)
+  setupStatus: () => call('GET', '/api/setup/status'),
+  setupSave: (patch) => call('PUT', '/api/setup/state', patch),
+  setupLater: () => call('POST', '/api/setup/dismiss', {}),
+  setupDone: () => call('POST', '/api/setup/complete', {}),
+  setupAi: () => call('GET', '/api/setup/ai'),
+  setupTools: () => call('GET', '/api/setup/tools'),
+  setupLogin: () => call('POST', '/api/setup/ai/login', {}),
+  setupTest: (model) => call('POST', '/api/setup/ai/test', { model }),
+  setupModel: (model) => call('POST', '/api/setup/ai/model', { model }),
+  // confirm: true는 화면의 확인 창을 거쳤다는 표시 (없으면 서버가 400)
+  setupHooks: (action) => call('POST', '/api/setup/hooks', { action, confirm: true }),
+  setupPresets: () => call('GET', '/api/setup/presets'),
+  setupDepts: () => call('GET', '/api/setup/depts'),
+  setupChief: (body) => call('POST', '/api/setup/chief', body),
+  setupPlan: (input) => call('POST', '/api/setup/depts/plan', input),
+  setupApply: (body) => call('POST', '/api/setup/depts/apply', body),
+  setupUndo: () => call('POST', '/api/setup/depts/undo', {}),
+  setupSuggest: (about) => call('POST', '/api/setup/suggest', { about }),
+  setupDirs: (path = '') => call('GET', `/api/setup/dirs?path=${enc(path)}`),
+  setupMkdir: (parent, name) => call('POST', '/api/setup/dirs', { parent, name }),
+  setupExtras: () => call('GET', '/api/setup/extras'),
   timeline: (dept, task, limit = null, date = null) => call('GET', `/api/timeline?${dept ? `dept=${enc(dept)}&` : ''}${task ? `task=${enc(task)}&` : ''}${date ? `date=${enc(date)}&` : ''}${limit ? `limit=${limit}` : ''}`),
 };
+
+// 처음 세팅 열기 (톱니·팔레트·사이드바 +): 들어오기 전 주소를 적어 두고 닫으면 그리로 돌아간다
+export function openSetup(only = null) {
+  try { if (!location.hash.startsWith('#/setup')) sessionStorage.setItem('brain.setup.from', location.hash || '#/'); } catch { /* 저장 못 해도 됨 */ }
+  location.hash = only ? `#/setup/${only}` : '#/setup';
+}
 
 // 서버 이벤트 구독. 연결(EventSource)은 하나를 여럿이 나눠 쓴다 — 끊기면 브라우저가 알아서 다시 붙는다
 const EVENTS = ['task', 'text', 'tool', 'decision', 'runtime', 'result', 'vault', 'process', 'session', 'activity'];

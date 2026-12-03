@@ -4,7 +4,7 @@ import { api } from './api.js';
 import { Icon } from './icons.jsx';
 import { Kind } from './TaskBits.jsx';
 import { OPEN_STATUSES } from './util.js';
-import { Rail, WorkList } from './SideWork.jsx';
+import { DeptAdd, HEAD_R, Rail, WorkList } from './SideWork.jsx';
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -122,7 +122,7 @@ export function Sidebar({ ctx, onToggle, collapsed = false }) {
             </button>
           )}
   
-          <div className="tree-head"><span>부서</span><span>{depts.length}</span></div>
+          <div className="tree-head dept-head"><span>부서</span><span className="tree-head-r" style={HEAD_R}><DeptAdd /><span>{depts.length}</span></span></div>
           {depts.map((d, i) => {
             const { shown: ch, closed } = split(d.id, (kids.get(d.id) ?? []).filter(subtreeMatch));
             if (needle && !ch.length && !match(d)) return null;

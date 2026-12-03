@@ -302,6 +302,8 @@ export function createStore(root, { now = () => new Date(), onWrite = () => {}, 
   return {
     root,
     files,
+    // 여러 파일을 한 번에 쓰는 일(처음 세팅의 부서 저장)을 쓰기 줄에 끼워 실행 → 캐시 버림 → 알림
+    batch: (fn) => serial(async () => { try { return await fn(); } finally { invalidate(); onWrite('부서'); } }),
     patchProcess,
     invalidate,
     refresh,

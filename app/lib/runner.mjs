@@ -25,6 +25,7 @@ export function createRunner({
   maxRunning = 3,
   permissionMode = 'auto',
   effort = 'high',
+  defaultModel = () => DEFAULT_MODEL,   // 부서 문서에 model이 없을 때 (처음 세팅의 기본 모델)
 } = {}) {
   const live = new Map();      // 작업 ID → { abort, phase: '실행' | '대기열' }
   const inbox = new Map();     // 작업 ID → 실행 중에 들어온 메시지들
@@ -285,7 +286,7 @@ export function createRunner({
         options: {
           cwd: dept.workdir,
           additionalDirectories: [store.root],
-          model: dept.model ?? DEFAULT_MODEL,
+          model: dept.model ?? defaultModel() ?? DEFAULT_MODEL,
           effort,
           permissionMode,
           resume: task.session ?? undefined,

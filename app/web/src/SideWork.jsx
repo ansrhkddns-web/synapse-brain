@@ -6,6 +6,7 @@ import { Icon } from './icons.jsx';
 import { Kind } from './TaskBits.jsx';
 import { OPEN_STATUSES, shortTime } from './util.js';
 import { actionItems } from './useSessions.js';
+import { openSetup } from './api.js';
 
 const pad = (n) => String(n).padStart(2, '0');
 const NEW_MS = 60 * 60 * 1000;   // 만든 지 1시간 안이면 New
@@ -33,7 +34,11 @@ export function Rail({ ctx, collapsed = false, onExpand }) {
       {item('board', 'board', '보드', 3)}
       {item('timeline', 'clock', '기록', 4)}
       {item('graph', 'graph', '기억', 5)}
-      {collapsed && <span className="rail-grow" />}
+      <span className="rail-grow" />
+      {/* 톱니: 처음 세팅 · 부서 · AI 연결을 다시 연다 (늘 보임) */}
+      <button className="rail-btn" title="처음 세팅 · 부서 · AI 연결" aria-label="세팅" onClick={() => openSetup()}>
+        <Icon name="gear" size={17} />
+      </button>
       {collapsed && (
         <button className="rail-btn" onClick={onExpand} title="사이드바 펼치기 (Ctrl+\)" aria-label="사이드바 펼치기">
           <Icon name="panel" size={17} />
@@ -74,6 +79,20 @@ function deptBadge(list, ctx) {
   return null;
 }
 
+// 「부서」 머리의 + : 부서 추가·고치기(#/setup/depts)
+//   styles.css의 .tadd는 줄(.trow) 안에서만 모양이 있어 머리말에서는 같은 모양을 바로 준다
+const ADD_STYLE = { width: 18, height: 18, display: 'inline-grid', placeItems: 'center', borderRadius: 5, color: 'var(--faint)', cursor: 'pointer' };
+export const HEAD_R = { display: 'inline-flex', alignItems: 'center', gap: 6 };
+export function DeptAdd() {
+  return (
+    <span role="button" tabIndex={0} className="tadd" style={ADD_STYLE} title="부서 추가·고치기" aria-label="부서 추가·고치기"
+      onClick={(e) => { e.stopPropagation(); openSetup('depts'); }}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSetup('depts'); } }}>
+      <Icon name="plus" size={11} />
+    </span>
+  );
+}
+
 export function WorkList({ ctx, needle }) {
   const { state, route, go } = ctx;
   const match = (t) => !needle || t.title.toLowerCase().includes(needle) || t.id.toLowerCase().includes(needle);
@@ -97,6 +116,7 @@ export function WorkList({ ctx, needle }) {
   }
   return (
     <div className="work">
+      <div className="tree-head dept-head"><span>부서</span><span className="tree-head-r" style={HEAD_R}><DeptAdd /><span>{state.depts.length}</span></span></div>
       {state.depts.map((d) => {
         const list = state.tasks.filter((t) => t.dept === d.name && OPEN_STATUSES.includes(t.status) && match(t))
           .sort((a, b) => rank(a) - rank(b) || String(b.updated).localeCompare(String(a.updated)));

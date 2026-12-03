@@ -20,6 +20,7 @@ Agent SDK가 쓰는 Claude Code에 로그인한다(브라우저가 열림). 데�
 | `scripts\autostart.ps1 install` / `remove` / `status` | 로그인 때 서버 자동 시작 등록·해제·상태 (작업 스케줄러 `AI-Brain-Server`, 로그 `logs/`) |
 | `desktop\SYNAPSE BRAIN.exe` | 윈도우 프로그램 — 자기 창 안에 화면(WebView2). 창을 닫으면 트레이로 숨고 서버는 계속, 트레이 오른쪽 클릭으로 서버 켜기·끄기·다시 시작·자동 시작·종료. 코드 `desktop\BrainApp\` (.NET 10 WinForms), 다시 만들기: `desktop\build.ps1` (바탕화면·시작 메뉴 바로가기도). 켜고 끄기는 `scripts\brain-ctl.ps1 start\|stop\|auto-on\|auto-off\|status` |
 | `node server.mjs --no-schedule` | 예약 실행기 없이 서버만 (화면 확인용) |
+| `node scripts/setup.mjs --brain <설치 폴더>` | 순정 설치판의 자리표시(`{{BRAIN}}` 등)를 채움. 처음 세팅 시험은 배포본의 `vault`·`예시`·`부서작업`을 임시 폴더에 복사 → 이 명령 → `$env:CLAUDE_SETTINGS="<임시>\claude-settings.json"` → `node server.mjs --vault <임시>\vault --port 4801 --no-schedule --no-notify` |
 | `node scripts/tokens-backfill.mjs [--since] [--until] [--dry-run]` | 지난 대화 기록(서브에이전트 포함)에서 날마다 토큰 합계를 `app/data/dash/tokens-daily.json`에 채움 (기존 값보다 클 때만, 낮은 우선순위) |
 | `node scripts/smoke-sdk.mjs <빈 폴더>` | SDK 로그인·도구 호출 시험 (실제 호출, 비용 조금) |
 
@@ -55,6 +56,7 @@ Agent SDK가 쓰는 Claude Code에 로그인한다(브라우저가 열림). 데�
 | `scripts/ffprog.mjs <id> [--step] [--duration] -- <ffmpeg 인자>` | ffmpeg 대신 띄우기: `-progress`로 진행률 신호, BelowNormal·`-threads 10`, 중지 버튼 → 'q'로 깔끔히 끝냄. ffmpeg는 `FFMPEG` 환경 변수 → 영상편집 공용 ffmpeg → PATH |
 | `lib/worklog.mjs`, `scripts/worklog-backfill.mjs` | Claude 작업 기록: 훅으로 Claude Code 세션 하나 = 작업 하나(태그 `바깥세션`·`cc-<세션 id>`). 사람 말 → 실행중 + 로그, 턴 끝 → 자동 완료 + 마지막 답(이번 턴에 아티팩트를 게시했거나 답에 아티팩트 링크가 있으면 검수). 다른 프로그램이 SDK로 띄운 세션(entrypoint `sdk-*`)은 기록하지 않는다. 코덱스 일회성 호출(`lib/codex.mjs`)은 부른 Claude 세션 작업의 진행 로그에 한 줄로, 못 찾으면 날짜별 「코덱스 호출 · MM-DD」 하나에. 부서는 세션을 연 폴더 → 만진 경로 → 말의 낱말(`match`) 순, 이름은 세션 제목(사람이 바꾸면 `자동이름` 태그가 빠짐). 훅이 놓친 세션은 `node scripts/worklog-backfill.mjs --since 2026-11-02T17:00`으로 채운다 |
 | `scripts/hooks.mjs install` / `remove` / `status` | 전역 훅 설치·해제 (`~/.claude/settings.json`, 고치기 전 사본 `settings.json.brain-bak`) |
+| `lib/setup.mjs`, `lib/setupai.mjs`, `lib/hooksetup.mjs`, `lib/setuproutes.mjs`, `presets/packs.yaml`, `web/src/setup/` | **처음 세팅**(#/setup, 사이드바 「처음 세팅」·명령 팔레트): 시작 → AI 연결(로그인 상태·기본 모델·전역 훅 설치/제거·코덱스·도구) → 관제실(호칭·하는 일·작업 루트·말·말투를 `vault/CLAUDE.md`·`비서실장.md`에, 옛 루트를 작업 폴더로 쓰던 부서도 새 루트로) → 부서(직군 꾸러미 12개·부서 초안 35개를 섞어 고르고, 이름·설명·작업 폴더·색·모델·역할·하위를 다듬고, 계획 → 지문 → 저장, 8초 되돌리기) → 마무리(요약·첫 작업). 상태는 `<저장 폴더>/setup.json`(실제 보관함은 `app/data/setup.json`), 고치기 전 사본은 `setup-backup/`. 기록(작업·결정·보고서·일지, `템플릿/` 제외)이 있으면 처음 실행으로 보지 않는다(existing). 꾸러미는 `presets/packs.yaml`만 고치면 늘어난다. 기획·설계·구현 기록 `docs/처음세팅/` |
 | `lib/activity.mjs` | PC 작업 추적: 두뇌가 띄우지 않은 Claude Code 세션(`~/.claude/projects/*/*.jsonl`, 최근 30분)과 AI 프로그램(측정기 표본의 명령줄)을 만지는 경로로 부서·하위 항목·공정(`workdir`·`match`)에 배정. 지도에 바깥 세션 카드·프로그램 칩·연계 선 |
 
 ## API
@@ -96,6 +98,11 @@ Agent SDK가 쓰는 Claude Code에 로그인한다(브라우저가 열림). 데�
 | `POST /api/tasks/:id/review` `{verdict:'완료'\|'다시', answer, note?}` | 판정. `answer`가 지금 답과 다르면 409, 같은 판정 두 번은 한 번만, 공정 단계 작업은 409. 다시 → 이유를 세션에 전달(`[검수] 다시: …`) |
 | `POST /api/activity/sessions/:id/control` `{stop?, message?}` / `.../cancel` | 바깥 세션 멈추기·지시 보내기 / 대기 명령 취소 (훅으로 연결된 세션만) |
 | `POST /api/activity/programs/stop` `{key}` | 지금 목록에 있는 AI 프로그램 묶음을 프로세스 나무째 끝냄 |
+| `GET /api/setup/status` · `PUT /api/setup/state` · `POST /api/setup/dismiss` · `POST /api/setup/complete` | 처음 세팅 상태(`mode`: fresh·resume·later·done·existing, `paths`)·단계·초안 저장 / 나중에 하기 / 끝내기 |
+| `GET /api/setup/ai` · `GET /api/setup/tools` · `POST /api/setup/ai/login` · `/ai/test` · `/ai/model` · `POST /api/setup/hooks {action, confirm:true}` | AI 연결: 로그인 상태(앱은 자격 증명을 받지 않고 로그인 창만 띄움)·도구·시험 호출·기본 모델 / 전역 훅 설치·제거(`confirm` 없으면 400, `CLAUDE_SETTINGS` 환경 변수로 다른 설정 파일) |
+| `GET /api/setup/presets` · `GET /api/setup/depts` · `POST /api/setup/chief {profile, workRoot, hash?}` | 꾸러미·부서 초안 / 지금 부서 / 관제실 미리보기(hash 없음)·저장(hash가 다르면 409) |
+| `POST /api/setup/depts/plan` · `/depts/apply {hash, confirmed}` · `/depts/undo` · `POST /api/setup/suggest` | 부서 저장 계획(만들기·고치기·휴지통·폴더·예시 복사) → 지문이 같을 때만 저장 → 마지막 저장 되돌리기 / AI 부서 제안 |
+| `GET /api/setup/dirs?path=` · `POST /api/setup/dirs {parent, name}` · `GET /api/setup/extras` | 폴더 고르기(시스템 폴더 거부, 설치 폴더 안은 허용)·새 폴더 / 더 켤 수 있는 것(자동 시작·트레이·알림·KPI) |
 | `GET /api/events` | 실시간 이벤트: `task` `text` `tool` `decision` `runtime` `result` `vault` |
 
 ## 세션 흐름

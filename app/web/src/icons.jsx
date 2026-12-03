@@ -24,6 +24,10 @@ const P = {
   fit: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
   pause: <path d="M8 5v14M16 5v14" />,
   bolt: <path d="M13 3 5 13.5h6L10 21l8-10.5h-6z" />,
+  gear: <><circle cx="12" cy="12" r="3" /><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6" /><circle cx="12" cy="12" r="6.2" /></>,
+  folder: <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />,
+  lock: <><rect x="5.5" y="10.5" width="13" height="9.5" rx="2" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></>,
+  back: <path d="M15 6 9 12l6 6" />,
   map: <><circle cx="12" cy="12" r="2.6" /><rect x="15.5" y="4" width="5" height="4" rx="1" /><rect x="15.5" y="16" width="5" height="4" rx="1" /><rect x="3.5" y="10" width="5" height="4" rx="1" /><path d="M14.4 10.8 15.5 6M14.4 13.2l1.1 4.8M9.4 12h0.2" /></>,
 };
 

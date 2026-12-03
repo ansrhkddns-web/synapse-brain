@@ -6,7 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getSessionMessages } from '@anthropic-ai/claude-agent-sdk';
 import { createStore, StoreError, stamp } from './lib/store.mjs';
-import { createRunner } from './lib/runner.mjs';
+import { createRunner, DEFAULT_MODEL } from './lib/runner.mjs';
+import { createSetup } from './lib/setup.mjs';
+import { createSetupAi } from './lib/setupai.mjs';
+import { createHookSetup } from './lib/hooksetup.mjs';
+import { mountSetup } from './lib/setuproutes.mjs';
 import { createScheduler } from './lib/scheduler.mjs';
 import { parseSchedule, nextFor } from './lib/schedule.mjs';
 import { buildIndex, watchVault } from './lib/index.mjs';
@@ -54,13 +58,14 @@ const realDay = (s) => {
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), 'web', 'dist');
 // 바깥에서 도는 일이 신호를 남기는 곳 (lib/external.mjs)
 const EXTERNAL = path.join(path.dirname(fileURLToPath(import.meta.url)), 'external');
+const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon',
   '.woff2': 'font/woff2', '.json': 'application/json',
 };
 
-export function createServer({ root, runner: runnerOpts = {}, scheduler: schedulerOpts = {}, pipeline: pipelineOpts = {}, externalDir = EXTERNAL, port = 4747, notify = false } = {}) {
+export function createServer({ root, runner: runnerOpts = {}, scheduler: schedulerOpts = {}, pipeline: pipelineOpts = {}, externalDir = EXTERNAL, port = 4747, notify = false, brainDir = path.dirname(root), setup: setupOpts = {} } = {}) {
   // 역링크·검색 색인은 파일이 바뀐 뒤 처음 쓸 때 다시 만든다
   let index = null;
   const getIndex = () => (index ??= buildIndex(root, store.files()));
@@ -77,7 +82,12 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
       res.write(msg);
     }
   };
-  const runner = createRunner({ store, emit, ...runnerOpts });
+  // 처음 세팅 상태: 실제 보관함은 app/data/setup.json, 다른 보관함(시험·데모)은 <보관함>/.data/setup.json
+  const setupDir = externalDir === EXTERNAL ? path.join(APP_DIR, 'data') : path.join(root, '.data');
+  const { hooks: hookOpts, ...setupRest } = setupOpts;
+  const setup = createSetup({ root, brainDir, setupDir, store, ...setupRest });
+  // 부서 문서에 model이 없으면 처음 세팅에서 고른 기본 모델 (runner가 늦게 읽는다)
+  const runner = createRunner({ store, emit, defaultModel: () => setup.readState().defaultModel ?? DEFAULT_MODEL, ...runnerOpts });
   // 대시보드 집계 (tokenlog는 아래에서 만들어 나중에 붙인다)
   const dashLog = { read: () => tokenlog?.read?.() ?? null };
   const dash = createDash({ store, root, tokenlog: dashLog, eventlog });
@@ -820,6 +830,11 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
     return { key, results };
   });
 
+  // 처음 세팅 (/api/setup/*)
+  const setupAi = createSetupAi({ appDir: APP_DIR, getModel: () => setup.readState().defaultModel, notifyStatus: () => notifier.status(), kpiCount: () => store.kpi().length, ...setupRest });
+  const hookSetup = createHookSetup(hookOpts);
+  mountSetup(route, { setup, setupAi, hookSetup, store, emit });
+
   route('GET', '/api/events', (req, _m, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
     res.write(': 연결됨\n\n');
@@ -944,7 +959,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const root = path.resolve(arg('--vault', path.join(here, '..', 'vault')));
   // 바깥 일 신호 폴더: 실제 보관함이면 app/external, 다른 보관함(데모·시험)이면 그 안의 .external — 실제 신호와 섞이지 않게
   const realVault = root === path.resolve(path.join(here, '..', 'vault'));
-  const srv = createServer({ root, port: Number(arg('--port', 4747)), notify: realVault && !process.argv.includes('--no-notify'), externalDir: arg('--external', realVault ? EXTERNAL : path.join(root, '.external')) });
+  const srv = createServer({ root, brainDir: realVault ? path.dirname(here) : path.dirname(root), port: Number(arg('--port', 4747)), notify: realVault && !process.argv.includes('--no-notify'), externalDir: arg('--external', realVault ? EXTERNAL : path.join(root, '.external')) });
   await markInterrupted(srv.store, srv.external);
   const port = await srv.listen();
   // --no-schedule: 예약 실행기 없이 (화면 확인용 서버 등)

@@ -1,6 +1,6 @@
 // Ctrl+K 팔레트: 최근 문서·이동·문서 찾기·본문 검색. Ctrl+1~9는 n번째 항목을 바로 연다
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api } from './api.js';
+import { api, openSetup } from './api.js';
 import { Icon } from './icons.jsx';
 import { Kind } from './TaskBits.jsx';
 
@@ -38,6 +38,9 @@ export function Palette({ ctx, onClose, initial = '' }) {
       { label: '결재함', alias: 'inbox 결정 승인', meta: '패널', run: () => ctx.inspect('inbox'), icon: 'check' },
       { label: 'PC 작업·알림', alias: 'activity 알림 pc', meta: '패널', run: () => ctx.inspect('activity'), icon: 'clock' },
       { label: '세무달력', alias: 'calendar 세금 신고', meta: '#/calendar', run: () => ctx.go({ view: 'calendar' }), icon: 'clock' },
+      { label: '처음 세팅', alias: '설정 세팅 setup 설치 마법사', meta: '#/setup', run: () => openSetup(), icon: 'gear' },
+      { label: '부서 추가·고치기', alias: '부서 만들기 꾸러미 역할 dept', meta: '#/setup/depts', run: () => openSetup('depts'), icon: 'plus' },
+      { label: 'AI 연결 점검', alias: '로그인 훅 코덱스 claude login', meta: '#/setup/ai', run: () => openSetup('ai'), icon: 'bolt' },
     ].map((x) => ({ ...x, group: '바로 가기' }))
       .filter((x) => !needle || `${x.label} ${x.alias}`.toLowerCase().includes(needle));
     const nav = [
