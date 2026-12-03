@@ -38,6 +38,14 @@ export const DEFAULTS = {
   center: 0.5, repel: 10, linkForce: 1, linkDistance: 250,
   // 퍼지기: 비서실장을 가운데 고정하고, 깊이마다 고리를 두어 바깥으로 퍼지게 한다
   radial: true,
+  // 기억 궤도 배치 (기억 탭 고도화 1차 — 그리기는 orbitEngine.js, 이 엔진은 'force'일 때만 쓴다)
+  layout: 'orbit',        // 'orbit' | 'force'
+  palette: 'gold',        // 'gold' 금빛 | 'group' 그룹 색
+  coreSpacing: 20, rowLen: 10,
+  restLinks: 0.35, fanDepth: 2, fanMax: 600, curve: 0.16, glow: 1,
+  stars: true, grid: true, drift: true, flyOnPick: true, hideFiltered: false,
+  // 2차 (G-19 회전 · G-23 덩어리 이름 · G-24 잔광 · G-25 핵 순서 tree|age)
+  spin: false, clusterNames: true, afterglow: true, coreOrder: 'tree',
 };
 
 // 깊이별 점 크기 (비서실장 0, 부서 1, 하위 항목 2, 작업·참고 폴더 3, …)

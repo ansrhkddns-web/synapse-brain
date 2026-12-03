@@ -59,7 +59,8 @@ export function defaultGroups(state) {
 export const groupColor = (g, colors) => (g.color === 'accent' ? colors.accent : g.color === 'warn' ? colors.warn : hexOf(g.color));
 export const groupCss = (g) => (g.color === 'accent' ? 'var(--accent)' : g.color === 'warn' ? 'var(--warn)' : g.color);
 
-export function buildData(graph, state, { filters = FILTER_DEFAULTS, groups = [], colors }) {
+// keepAll(궤도 배치): 검색에 안 맞는 점도 빼지 않고 hit: false로 남긴다 — 자리는 그대로, 맞는 점만 밝힌다
+export function buildData(graph, state, { filters = FILTER_DEFAULTS, groups = [], colors, keepAll = false }) {
   const tasks = Object.fromEntries(state.tasks.map((t) => [t.id, t]));
   const pending = new Set(state.pending.map((p) => linkTarget(p.task)));
   const rich = graph.nodes.map((n) => {
@@ -72,12 +73,12 @@ export function buildData(graph, state, { filters = FILTER_DEFAULTS, groups = []
     };
   });
   const match = compileQuery(filters.search);
-  const compiled = groups.filter((g) => g.on && g.query.trim()).map((g) => ({ test: compileQuery(g.query), color: groupColor(g, colors) }));
+  const compiled = groups.filter((g) => g.on && g.query.trim()).map((g) => ({ test: compileQuery(g.query), color: groupColor(g, colors), zone: /^dept:\S+$/.test(g.query.trim()) }));
 
   let nodes = rich.filter((n) => {
     if (n.type === '태그' && !filters.tags) return false;
     if (n.type === '유령' && !filters.ghosts) return false;
-    return match(n);
+    return keepAll || match(n);
   });
   let ids = new Set(nodes.map((n) => n.id));
   const links = graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target));
@@ -89,8 +90,14 @@ export function buildData(graph, state, { filters = FILTER_DEFAULTS, groups = []
   return {
     nodes: nodes.map((n) => ({
       id: n.id, title: n.title, type: n.type, dept: n.dept, status: n.status, degree: n.degree, depth: n.depth, tags: n.tags,
-      created: n.created, file: n.file, bytes: n.bytes, live: n.live, deciding: n.deciding, line: n.line,
+      created: n.created, time: n.time, file: n.file, bytes: n.bytes, live: n.live, deciding: n.deciding, line: n.line,
       group: compiled.find((g) => g.test(n))?.color ?? null,
+      unit: n.unit, order: n.order, parent: n.parent,
+      ...(keepAll ? {
+        hit: !filters.search?.trim() || match(n),
+        zone: compiled.find((g) => g.zone && g.test(n))?.color ?? null,     // 부서 그룹 색 → 호 밑줄·선 다발
+        tint: compiled.find((g) => !g.zone && g.test(n))?.color ?? null,    // 그 밖 그룹(실행 중·결정 필요) → 점 색
+      } : {}),
     })),
     links: links.filter((l) => ids.has(l.source) && ids.has(l.target)).map((l) => ({ source: l.source, target: l.target, kind: l.kind })),
   };
@@ -153,5 +160,15 @@ export function readColors() {
     tag: dark ? 0x44cf6e : 0x2f9e5b,
     line: dark ? 0x3f3f3f : 0xdadada,
     text: v('--text-2'), textStrong: v('--text'),
+    // 기억 궤도 (설계서 3.2): 0 중심 · 1 조직 · 2 작업 · 3 판단 · 4 기억 · 5 태그
+    orbit: dark ? {
+      core: 0xc9d4ff, coreGlow: 0x3b4aa8, star: 0xdfe6ff, grid: 0x8fa0d8, gridA: 0.08,
+      ring: [0xffffff, 0xfff1d0, 0xf2c46b, 0xf09a4a, 0xf5e3b5, 0x9aa3c7],
+      fan: 0xd9dcff, fanA: 0.35, blend: 'add',
+    } : {
+      core: 0x2b3a67, coreGlow: 0x9db0e8, star: 0x3a3630, grid: 0x3a3630, gridA: 0.10,
+      ring: [0x1e1b16, 0x6b4a12, 0xb7791f, 0xc2571a, 0x8a6a2a, 0x7a8199],
+      fan: 0x2b3a67, fanA: 0.45, blend: 'normal',
+    },
   };
 }

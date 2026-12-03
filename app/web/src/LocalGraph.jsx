@@ -1,6 +1,7 @@
 // 로컬 그래프 — 옵시디언처럼 지금 문서와 그 이웃만. 깊이 1~5, 들어오는/나가는/이웃끼리 링크 켜기·끄기
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createGraph } from './graph/engine.js';
+import { createOrbitGraph } from './graph/orbitEngine.js';
 import { buildData, defaultGroups, FILTER_DEFAULTS, LOCAL_DEFAULTS, localData, readColors } from './graph/data.js';
 import { Icon } from './icons.jsx';
 
@@ -21,10 +22,14 @@ export function LocalGraph({ ctx, center }) {
   useEffect(() => {
     let alive = true;
     let eng = null;
-    createGraph(host.current, {
+    // 궤도풍(G-22, 기본): 가운데 문서 = 중심, 이웃은 단계마다 한 겹 원. 끄면 예전 힘 배치
+    const orbit = opt.orbit !== false;
+    (orbit ? createOrbitGraph : createGraph)(host.current, {
       colors: readColors(),
       compact: true,
-      settings: { textFade: -1, radial: false },
+      settings: orbit
+        ? { local: true, stars: false, drift: false, flyOnPick: false, afterglow: false, clusterNames: false, textFade: -1, curve: 0.12 }
+        : { textFade: -1, radial: false, layout: 'force' },
       onOpen: (n) => { if (n.type !== '유령' && n.type !== '태그' && n.id !== center) ctxRef.current.open(n.id); },
       onHover: (t) => {
         if (t?.ctrl && t.node.type !== '태그') {
@@ -35,8 +40,8 @@ export function LocalGraph({ ctx, center }) {
     }).then((e) => { if (!alive) { e.destroy(); return; } eng = e; engine.current = e; setReady(true); });
     const mo = new MutationObserver(() => engine.current?.setColors(readColors()));
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => { alive = false; mo.disconnect(); eng?.destroy(); engine.current = null; };
-  }, [center]);
+    return () => { alive = false; mo.disconnect(); eng?.destroy(); engine.current = null; setReady(false); };
+  }, [center, opt.orbit !== false]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const data = useMemo(() => {
     if (!ctx.graph) return null;
@@ -46,7 +51,7 @@ export function LocalGraph({ ctx, center }) {
     return localData(full, center, opt);
   }, [ctx.graph, ctx.state, center, opt]);
 
-  useEffect(() => { if (ready && data) engine.current.setData(data, { focus: center }); }, [ready, data, center]);
+  useEffect(() => { if (ready && data && engine.current) engine.current.setData(data, { focus: center }); }, [ready, data, center]);
 
   const set = (k) => (e) => setOpt((o) => ({ ...o, [k]: k === 'depth' ? Number(e.target.value) : e.target.checked }));
   return (
@@ -64,9 +69,10 @@ export function LocalGraph({ ctx, center }) {
           <label className="gp-row"><span>들어오는 링크</span><input type="checkbox" className="switch" checked={opt.incoming} onChange={set('incoming')} /></label>
           <label className="gp-row"><span>나가는 링크</span><input type="checkbox" className="switch" checked={opt.outgoing} onChange={set('outgoing')} /></label>
           <label className="gp-row"><span>이웃끼리 링크</span><input type="checkbox" className="switch" checked={opt.neighbors} onChange={set('neighbors')} /></label>
+          <label className="gp-row"><span>궤도풍 (끄면 힘 배치)</span><input type="checkbox" className="switch" checked={opt.orbit !== false} onChange={set('orbit')} /></label>
         </div>
       )}
-      <div ref={host} className="localgraph" />
+      <div ref={host} className="localgraph" data-layout={opt.orbit !== false ? 'orbit' : 'force'} />
     </div>
   );
 }

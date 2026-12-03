@@ -68,7 +68,7 @@ switch ($Action) {
     Enable-ScheduledTask -TaskName $name | Out-Null
     if (Test-Path $exe) {
       $sh = (New-Object -ComObject WScript.Shell).CreateShortcut($startup)
-      $sh.TargetPath = $exe; $sh.Arguments = '--tray'; $sh.WorkingDirectory = Split-Path $exe; $sh.Save()
+      $sh.TargetPath = $exe; $sh.Arguments = '--tray'; $sh.WorkingDirectory = Split-Path $exe; $sh.IconLocation = "$exe,0"; $sh.Save()
     }
     'auto on'
   }

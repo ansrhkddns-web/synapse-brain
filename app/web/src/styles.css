@@ -1731,3 +1731,23 @@ button.tbox { background: transparent; cursor: pointer; } button.tbox.on { backg
 .board-tabs { display: flex; max-width: 100%; overflow-x: auto; margin-bottom: 12px; height: 30px; }
 .board-list { display: flex; flex-direction: column; gap: 8px; }
 .col.flash { border-radius: 10px; }
+
+/* 기억 궤도 (기억 탭 고도화 1차): 캔버스 가운데만 남색이 번지고 가장자리는 먹색으로 녹는다. 패널·목록엔 빛 없음 */
+.graph { transition: background 400ms; }
+.graph[data-layout="orbit"] { background: radial-gradient(ellipse 62% 70% at 50% 52%, #131A33 0%, #0E1226 42%, transparent 82%), var(--stage-bg); }
+[data-theme="light"] .graph[data-layout="orbit"] { background: radial-gradient(ellipse 62% 70% at 50% 52%, #F4F6FB 0%, #EEF0F4 45%, transparent 85%), var(--stage-bg); }
+.facet-h { display: flex; align-items: center; }
+.facet-fold { margin-left: auto; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 5px; color: var(--muted); }
+.facet-fold:hover { background: var(--surface-2); color: var(--text); }
+.facet-fold svg { transform: rotate(180deg); }
+.facets-open { pointer-events: auto; margin-top: 14px; }
+.gp-seg { display: flex; width: 100%; margin-bottom: 8px; }
+.gp-seg button { flex: 1; justify-content: center; }
+
+/* 기억 궤도 2차 — 시간 띠 (G-20) · 켜진 아이콘 */
+.gicon.on { color: var(--accent); background: var(--surface-3); }
+.timeband { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 10px; width: min(640px, calc(100% - 520px)); min-width: 360px; height: 42px; padding: 0 6px 0 6px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--bg); }
+.timeband input[type=range] { flex: 1; min-width: 80px; accent-color: var(--accent); }
+.timeband .tb-date { font-size: 11px; color: var(--faint); white-space: nowrap; }
+.timeband .tb-label { font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 150px; text-align: right; }
+.timeband .tb-label b { color: var(--text); font-weight: 600; }
