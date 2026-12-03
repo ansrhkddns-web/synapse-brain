@@ -3,8 +3,8 @@
 //   "지금:" 줄(서버 한국어 run.now) · 보낸 지시 줄(접수 → 포함 → 전달 확인, 취소) · 칩 · 늘 보이는 안내 한 줄(actions.note)
 //   variant: compact(데스크) | full(패널 머리 — 이름 고치기·1초마다 신호 시각)
 import { useCallback, useEffect, useState } from 'react';
-import { api } from './api.js';
-import { EditableTitle, Progress } from './TaskBits.jsx';
+import { api, openSetup } from './api.js';
+import { EditableTitle, EngineBadge, LOGIN_NEED_RE, Progress, sessionEngine, sessionShort } from './TaskBits.jsx';
 import { plain } from './util.js';
 
 // 마지막 답 미리보기: 마크다운 기호(** ` [[ ]] #)는 걷어 낸다. 카드는 한 줄로, 패널(full)은 줄바꿈을 살려서
@@ -226,7 +226,9 @@ export function SessionCard({ s, ctx, variant = 'compact', answer = null, readOn
   const elapsed = run.startedAt && ['작업중', '여는중', '입력대기', '응답없음'].includes(run.state) ? clock(Math.max(0, Math.round((Date.now() - Date.parse(run.startedAt)) / 1000))) : '';
   const quiet = ['작업중', '응답없음', '입력대기'].includes(run.state) ? signalText(run.lastAt) : run.lastAt ? sinceText(run.lastAt) : '';
   const isW = /^W-\d{6}-\d{3}$/.test(s.id);
-  const title = task?.title ?? (run.lastText ? run.lastText.slice(0, 40) : `세션 ${String(s.session ?? '').slice(0, 8)}`);
+  const title = task?.title ?? (run.lastText ? run.lastText.slice(0, 40) : `세션 ${sessionShort(s.session)}`);
+  const engine = run.engine ?? s.engine ?? sessionEngine(s.session);
+  const needLogin = [run.now, run.lastText, run.notice, s.actions?.note].some((x) => LOGIN_NEED_RE.test(String(x ?? '')));
   const open = (e) => {
     if (!onOpen || e.target.closest('button, input, textarea, a, select')) return;
     onOpen(e);
@@ -242,7 +244,8 @@ export function SessionCard({ s, ctx, variant = 'compact', answer = null, readOn
           {full && isW ? <EditableTitle value={title} onSave={async (t) => { await api.rename(s.id, t); ctx.refresh(); ctx.reloadSessions?.(); }} /> : <span title={title}>{title}</span>}
         </div>
         {unseen && <span className="sc-new">새 답</span>}
-        <span className="sc-id mono">{isW ? s.id : String(s.session ?? '').slice(0, 8)}</span>
+        <EngineBadge engine={engine} className="sc-src" />
+        <span className="sc-id mono">{isW ? s.id : sessionShort(s.session)}</span>
       </div>
       <div className="sc-sub">
         <span className={`sc-state s-${tone}`}>{stateLabel(s)}</span>
@@ -271,6 +274,7 @@ export function SessionCard({ s, ctx, variant = 'compact', answer = null, readOn
       {!readOnly && <ChipRow s={s} a={a} extra={s.source === '바깥' && run.state !== '끝남' ? <>{extra}<BackToApp title={title} /></> : extra} />}
       {readOnly && extra && <div className="sc-chips">{extra}</div>}
       <div className="sc-foot">
+        {needLogin && <button className="sc-link" onClick={(e) => { e.stopPropagation(); openSetup('ai'); }}>AI 연결 열기</button>}
         {s.actions?.note && <span className="sc-note">{readOnly && s.id.startsWith('cc:') ? '첫 말이 들어오면 작업이 됩니다 — 지금은 보기만' : s.actions.note}</span>}
         <span className="grow" />
         {run.tokensToday ? <span className="sc-tok mono">오늘 {tok(run.tokensToday)} 토큰</span> : null}
@@ -286,7 +290,7 @@ export function sessionFromTask(t) {
   const state = t.runtime?.phase === '실행' ? '작업중' : t.runtime?.phase === '대기열' ? '대기열' : t.status === '결정대기' ? '결정대기' : t.status === '검수' ? '쉬는중' : closed ? '끝남' : '없음';
   const label = { 작업중: '작업 중', 대기열: '대기열', 결정대기: '결정 기다림', 쉬는중: '답 왔음', 끝남: '끝남', 없음: '' }[state];
   return {
-    id: t.id, session: t.session ?? null, source: t.session ? '두뇌' : '없음',
+    id: t.id, session: t.session ?? null, source: t.session ? '두뇌' : '없음', engine: t.runtime?.engine ?? sessionEngine(t.session),
     task: { title: t.title, dept: t.dept, unit: t.unit ?? null, status: t.status, created: t.created, updated: t.updated, schedule: t.schedule ?? null, process: null },
     run: { state, label, now: t.runtime?.now ?? t.runtime?.step ?? '', tool: null, lastText: t.runtime?.lastText ?? null, lastAnswer: null, startedAt: null, lastAt: null, quietSec: null, observedAt: t.updated, notice: null, progress: null, cwd: null, tokensToday: null },
     delivery: null,

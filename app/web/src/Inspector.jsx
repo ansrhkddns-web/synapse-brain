@@ -10,7 +10,7 @@ import { Icon } from './icons.jsx';
 import { Markdown } from './Markdown.jsx';
 import { DocBody } from './DocBody.jsx';
 import { DecisionCard, reopen, runNow } from './DocPage.jsx';
-import { LastRun, RunMeta } from './TaskBits.jsx';
+import { ENGINE_NAMES, LastRun, RunMeta, sessionEngine } from './TaskBits.jsx';
 import { SessionCard, sessionFromTask } from './SessionCard.jsx';
 import { Evidence } from './Evidence.jsx';
 import { ANSWER_KINDS, useDraft, useSeen } from './useSessions.js';
@@ -262,6 +262,7 @@ function Thread({ id, s, who, ctx, ev, reports = [], lastRun = null, bodyRef = n
   return (
     <div className="thread">
       {ev?.range?.partial && <div className="ev-partial">끝 4MB만 읽음 — 이전 기록은 접힘</div>}
+      {sessionEngine(s?.session) && <div className="ev-partial">두뇌가 받은 진행 기록이에요 ({ENGINE_NAMES[sessionEngine(s.session)]})</div>}
       {runs.map((r, i) => (
         <section key={i} className="run">
           <div className="run-head"><span>실행 {i + 1}번째</span>{r.at && <span className="mono">{shortTime(toLocal(r.at))}</span>}</div>

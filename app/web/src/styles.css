@@ -209,6 +209,7 @@ button.card:hover { border-color: var(--line-3); background: var(--surface-2); }
 .card-top { display: flex; align-items: center; gap: 8px; font: 500 11px var(--f-mono); color: var(--faint); letter-spacing: 0; }
 .card-top .grow { flex: 1; }
 .card-title { font: 650 15px/1.35 var(--f-ko); letter-spacing: -.02em; color: var(--text); }
+.card-title .eng-badge { margin-left: 6px; height: 18px; padding: 0 6px; vertical-align: 2px; }
 .card-body { color: var(--muted); font-size: 13px; line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; min-height: 3.2em; }
 .card-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: auto; }
 .card.live { border-color: var(--line-2); background: var(--surface); }

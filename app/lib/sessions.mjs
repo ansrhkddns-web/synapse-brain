@@ -4,6 +4,7 @@
 //     run   = 실행 상태 (보관함과 따로): state 여는중|대기열|작업중|입력대기|결정대기|쉬는중|응답없음|관측없음|끝남|없음, now(한국어), lastAnswer(읽음·판정 열쇠)
 //     actions = 화면이 칩을 그릴 근거 (서버가 정한다)
 // 읽기만 한다. 대화 기록 파일은 읽지 않는다(이미 읽어 둔 것만 본다 — transcript.peek).
+import { engineOfSession } from './runlog.mjs';
 import crypto from 'node:crypto';
 import { now as koNow, STATE } from './ko.mjs';
 import { isTracked, sessionOf } from './worklog.mjs';
@@ -33,10 +34,12 @@ export function createSessions({ store, runner, hooks, external, activity = null
     const sid = tracked ? sessionOf(t) : (t.session ?? null);
     const source = tracked ? '바깥' : (t.session || rt.phase) ? '두뇌' : ext ? '신호' : '없음';
     const process = procs.find((p) => linkTarget(p.run) === id)?.id ?? null;
-    const run = { state: '없음', now: '', tool: null, lastText: null, lastAnswer: answerKey(body), startedAt: null, lastAt: null, quietSec: null, observedAt: t.updated ?? null, notice: null, progress: null, cwd: null, tokensToday: null };
+    const run = { state: '없음', now: '', tool: null, lastText: null, lastAnswer: answerKey(body), startedAt: null, lastAt: null, quietSec: null, observedAt: t.updated ?? null, notice: null, progress: null, cwd: null, tokensToday: null, engine: null };
     let delivery = null;
 
     if (source === '두뇌') {
+      // 엔진: 실행 중이면 그 엔진, 아니면 세션 접두사 (codex:·agy:, 없으면 claude)
+      run.engine = rt.engine ?? (t.session ? engineOfSession(t.session) : 'claude');
       const waiting = (rt.waitingPermission ?? []).length > 0;
       run.state = rt.phase === '대기열' ? '대기열'
         : rt.phase === '실행' ? (waiting ? '입력대기' : rt.step === '세션 여는 중' ? '여는중' : '작업중')

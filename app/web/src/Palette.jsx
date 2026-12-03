@@ -41,6 +41,7 @@ export function Palette({ ctx, onClose, initial = '' }) {
       { label: '처음 세팅', alias: '설정 세팅 setup 설치 마법사', meta: '#/setup', run: () => openSetup(), icon: 'gear' },
       { label: '부서 추가·고치기', alias: '부서 만들기 꾸러미 역할 dept', meta: '#/setup/depts', run: () => openSetup('depts'), icon: 'plus' },
       { label: 'AI 연결 점검', alias: '로그인 훅 코덱스 claude login', meta: '#/setup/ai', run: () => openSetup('ai'), icon: 'bolt' },
+      { label: 'AI 엔진 바꾸기', alias: '엔진 모델 코덱스 클로드 안티그래비티 로그인 engine codex agy antigravity', meta: '#/setup/ai', run: () => openSetup('ai'), icon: 'bolt' },
     ].map((x) => ({ ...x, group: '바로 가기' }))
       .filter((x) => !needle || `${x.label} ${x.alias}`.toLowerCase().includes(needle));
     const nav = [

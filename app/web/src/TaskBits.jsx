@@ -32,6 +32,19 @@ export function EditableTitle({ value, onSave }) {
   );
 }
 
+// 작업을 돌린 엔진 (멀티엔진 설계서 9.3): 세션 값 접두사 codex:·agy: — 접두사 없음 = Claude
+export const ENGINE_NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
+export const sessionEngine = (session) => /^(codex|agy):/.exec(String(session ?? ''))?.[1] ?? null;
+export const sessionShort = (session) => String(session ?? '').replace(/^(codex|agy):/, '').slice(0, 8);
+export const engineOfTask = (t) => t?.runtime?.engine ?? t?.engine ?? sessionEngine(t?.session);
+// 엔진 배지: Claude가 아닌 작업에만 이름 글자 하나 (Claude 작업은 지금 모양 그대로 아무것도 없다). 색·채움 없음
+export function EngineBadge({ engine, className = 'tag' }) {
+  if (!engine || engine === 'claude') return null;
+  const name = ENGINE_NAMES[engine] ?? engine;
+  return <span className={`${className} eng-badge`} title={`이 작업은 ${name}로 돌아요`}>{name}</span>;
+}
+export const LOGIN_NEED_RE = /로그인이 필요/;
+
 export function DeptTag({ name, color }) {
   return <span className="tag" style={{ '--c': color }}><span className="dot" style={{ '--c': color }} /><b>{name}</b></span>;
 }
@@ -69,6 +82,8 @@ export function LastRun({ run }) {
       <span>{run.turns}턴</span>
       {run.tokens > 0 && <span>토큰 {run.tokens.toLocaleString()}</span>}
       {run.cost > 0 && <span>${run.cost.toFixed(3)}</span>}
+      {/* Claude가 아닌 엔진은 비용 추정이 없다 — 토큰도 없으면 — (멀티엔진 설계서 6.5) */}
+      {run.engine && run.engine !== 'claude' && !(run.tokens > 0) && <span>토큰 —</span>}
     </div>
   );
 }

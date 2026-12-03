@@ -100,6 +100,7 @@
 .sc-state.s-err { color: var(--sc-err-text); }
 .sc-state.s-off { color: var(--muted); }
 .sc-src { padding: 0 6px; border: 1px solid var(--line-2); border-radius: 6px; line-height: 18px; color: var(--muted); }
+.sc-top .sc-src { flex: none; font-size: 11px; }
 .sc-quiet { color: var(--muted); }
 
 .sc-now, .sc-last, .sc-body { display: flex; gap: 8px; min-width: 0; font-size: 14px; color: var(--text-2); }

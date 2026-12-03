@@ -97,11 +97,19 @@ export const api = {
   setupSave: (patch) => call('PUT', '/api/setup/state', patch),
   setupLater: () => call('POST', '/api/setup/dismiss', {}),
   setupDone: () => call('POST', '/api/setup/complete', {}),
-  setupAi: () => call('GET', '/api/setup/ai'),
+  // AI 연결 (멀티엔진 설계서 9.4) — 엔진 인자를 안 주면 지금 동작(Claude)
+  setupAi: (opts = {}) => call('GET', `/api/setup/ai${opts.fresh ? '?fresh=1' : ''}`),
   setupTools: () => call('GET', '/api/setup/tools'),
-  setupLogin: () => call('POST', '/api/setup/ai/login', {}),
-  setupTest: (model) => call('POST', '/api/setup/ai/test', { model }),
-  setupModel: (model) => call('POST', '/api/setup/ai/model', { model }),
+  setupLogin: (engine) => call('POST', '/api/setup/ai/login', engine ? { engine } : {}),
+  // 옛 호출 setupTest(model) — 인자가 하나면 모델로 본다
+  setupTest: (...a) => {
+    const [engine, model] = a.length >= 2 ? a : [undefined, a[0]];
+    return call('POST', '/api/setup/ai/test', engine ? { engine, model } : { model });
+  },
+  setupModel: (model, engine) => call('POST', '/api/setup/ai/model', engine ? { engine, model } : { model }),
+  setupEngine: (engine, noticed = false) => call('POST', '/api/setup/ai/engine', noticed ? { engine, noticed: true } : { engine }),
+  setupAccess: (engine, access, confirm = false) => call('POST', '/api/setup/ai/access', confirm ? { engine, access, confirm: true } : { engine, access }),
+  setupAuto: () => call('POST', '/api/setup/ai/auto', {}),
   // confirm: true는 화면의 확인 창을 거쳤다는 표시 (없으면 서버가 400)
   setupHooks: (action) => call('POST', '/api/setup/hooks', { action, confirm: true }),
   setupPresets: () => call('GET', '/api/setup/presets'),

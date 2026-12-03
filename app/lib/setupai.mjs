@@ -4,29 +4,18 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import { StoreError } from './store.mjs';
 import { NAME_BAD, PROTECTED, COLORS } from './setup.mjs';
+import { execFileP } from './engines/cli.mjs';
+import { createClaudeEngine, pickJson } from './engines/claude.mjs';
+import { modelOk, modelHint } from './engines/models.mjs';
+import { ENGINE_LABEL } from './engines/index.mjs';
 
-const MODEL_RE = /^claude-[a-z0-9.-]{3,60}$/;
+export { execFileP, pickJson };
 const SUGGEST_MODEL = 'claude-sonnet-5-5';
-const NO_TOOLS = ['Bash', 'PowerShell', 'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Task', 'TodoWrite'];
-
-// 끝 코드가 0이 아니어도 거부하지 않는다: { code, stdout, stderr }
-export const execFileP = (file, args, opts = {}) => new Promise((resolve) => {
-  execFile(file, args, { encoding: 'utf8', windowsHide: true, ...opts }, (err, stdout, stderr) => {
-    resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), error: err && typeof err.code !== 'number' ? err.message : null });
-  });
-});
-
-// 답 글에서 첫 { ~ 마지막 } 을 JSON으로
-export function pickJson(text) {
-  const s = String(text ?? '');
-  const a = s.indexOf('{'), b = s.lastIndexOf('}');
-  if (a < 0 || b <= a) return null;
-  try { return JSON.parse(s.slice(a, b + 1)); } catch { return null; }
-}
+export const codexHome = (home = os.homedir(), env = process.env) => env.CODEX_HOME || path.join(home, '.codex');
 
 const line = (s, max = 160) => String(s ?? '').replace(/\s*\r?\n\s*/g, ' ').trim().slice(0, max);
 const lines = (a, max = 8) => (Array.isArray(a) ? a : []).map((x) => line(x)).filter(Boolean).slice(0, max);
@@ -79,107 +68,64 @@ export const suggestPrompt = ({ existing = [], presetNames = [] }) => [
 export function createSetupAi({
   appDir, home = os.homedir(), queryFn = sdkQuery, exec = execFileP, spawnFn = spawn, getModel = () => null,
   notifyStatus = () => ({}), kpiCount = () => 0, fetchFn = globalThis.fetch, platform = process.platform, now = () => Date.now(),
+  // 멀티 엔진 (없으면 지금처럼 Claude만): engines = createEngines(), engineOf = 기본 엔진 id, engineModel(id) = 그 엔진 기본 모델, onVerified(id) = 시험 호출 성공
+  engines = null, engineOf = () => 'claude', engineModel = () => null, onVerified = () => {}, env = process.env,
 } = {}) {
   const busy = { test: false, suggest: false };
-  let statusCache = null;   // { at, value } 5초
   let toolsCache = null;    // { at, value } 60초
-  let loginAt = 0;          // 로그인 창이 떠 있는 동안 (exit 전, 10분까지)
+  // Claude 감지·로그인·한 번 호출은 lib/engines/claude.mjs (동작·시간 제한·캐시 그대로)
+  const claudeEng = engines?.has?.('claude') ? engines.get('claude') : createClaudeEngine({ appDir, queryFn, exec, spawnFn, now });
+  const engineOr = (id) => (!id || id === 'claude' ? claudeEng : engines ? engines.get(id) : (() => { throw new StoreError(`모르는 엔진: ${String(id).slice(0, 20)}`, 400); })());
+  const labelOf = (id) => ENGINE_LABEL[id] ?? engineOr(id).label ?? id;
 
-  function claudeExe() {
-    if (process.env.BRAIN_CLAUDE_EXE) return process.env.BRAIN_CLAUDE_EXE;
-    const p = path.join(appDir, 'node_modules', '@anthropic-ai', `claude-agent-sdk-${process.platform}-${process.arch}`, process.platform === 'win32' ? 'claude.exe' : 'claude');
-    return fs.existsSync(p) ? p : null;
+  const claudeExe = () => claudeEng.claudeExe();
+  const claude = () => claudeEng.authStatus();
+
+  // Claude는 예전처럼 바로 던진다(동기), CLI 엔진은 Promise
+  function login(engineId = 'claude') {
+    return engineOr(engineId).login();
   }
 
-  async function claude() {
-    if (statusCache && now() - statusCache.at < 5000) return statusCache.value;
-    const exe = claudeExe();
-    let value;
-    if (!exe || !fs.existsSync(exe)) value = { found: false, loggedIn: false, authMethod: null, apiProvider: null, error: '실행 파일을 못 찾음' };
-    else {
-      let r;
-      try { r = await exec(exe, ['auth', 'status'], { timeout: 15000, windowsHide: true }); } catch (e) { r = { code: -1, stdout: '', error: e.message }; }
-      const j = pickJson(r?.stdout);
-      value = j && typeof j === 'object'
-        ? { found: true, loggedIn: j.loggedIn === true, authMethod: typeof j.authMethod === 'string' ? j.authMethod : null, apiProvider: typeof j.apiProvider === 'string' ? j.apiProvider : null, error: null }
-        : { found: true, loggedIn: false, authMethod: null, apiProvider: null, error: '상태를 읽지 못함' };
+  // 시험 호출: test(model) = Claude (예전 모양), test(model, engine) = 그 엔진
+  async function test(modelIn, engineId = 'claude') {
+    const eng = engineOr(engineId);
+    let model;
+    if (eng.id === 'claude' || eng.kind === 'sdk') {
+      model = String(modelIn || getModel() || 'claude-opus-5-5');
+      if (!modelOk('claude', model)) throw new StoreError(`모델 이름은 ${modelHint('claude')}`);
+    } else {
+      model = modelIn || engineModel(eng.id) || null;
+      if (model != null && !eng.modelOk(model)) throw new StoreError(`모델 이름은 ${modelHint(eng.id)}`);
     }
-    statusCache = { at: now(), value };
-    return value;
-  }
-
-  function login() {
-    const exe = claudeExe();
-    if (!exe || !fs.existsSync(exe)) throw new StoreError('실행 파일을 못 찾았어요 — 패키지 설치를 다시 해 주세요', 409);
-    if (loginAt && now() - loginAt < 10 * 60_000) throw new StoreError('로그인 창이 이미 열려 있어요', 409);
-    // Windows에서 detached면 자기 콘솔 창이 새로 뜬다. 브라우저 열기와 로그인은 그 창과 사람이 한다
-    const child = spawnFn(exe, ['auth', 'login'], { detached: true, stdio: 'ignore', windowsHide: false });
-    loginAt = now();
-    const free = () => { loginAt = 0; statusCache = null; };
-    child?.on?.('exit', free);
-    child?.on?.('error', free);
-    child?.unref?.();
-    statusCache = null;
-    return { started: true };
-  }
-
-  // 한 번 돌리고 글·비용·시간을 모은다
-  async function once({ prompt, model, systemPrompt, ms }) {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), ms);
-    let text = '', cost = 0, error = null;
-    const t0 = Date.now();
-    try {
-      const it = queryFn({
-        prompt,
-        options: {
-          cwd: os.tmpdir(), model, maxTurns: 1, allowedTools: [], disallowedTools: NO_TOOLS,
-          canUseTool: async () => ({ behavior: 'deny', message: '도구를 쓰지 않는다' }),
-          settingSources: [], systemPrompt, stderr: () => {}, abortController: ac,
-        },
-      });
-      for await (const m of it) {
-        if (m.type === 'assistant' && !m.parent_tool_use_id) {
-          const t = (m.message?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
-          if (t) text = t;
-        } else if (m.type === 'result') {
-          if (typeof m.result === 'string' && m.result.trim()) text = m.result.trim();
-          cost = m.total_cost_usd ?? 0;
-          if (m.is_error || (m.subtype && m.subtype !== 'success')) error = text || `실패 (${m.subtype ?? '오류'})`;
-        }
-      }
-    } catch (e) {
-      error = ac.signal.aborted ? `${Math.round(ms / 1000)}초 안에 답이 없었어요` : e.message;
-    } finally { clearTimeout(timer); }
-    return { text, cost, error, ms: Date.now() - t0 };
-  }
-
-  async function test(modelIn) {
-    const model = String(modelIn || getModel() || 'claude-opus-5-5');
-    if (!MODEL_RE.test(model)) throw new StoreError('모델 이름은 claude-로 시작하는 영문·숫자·점·빼기 3~60자');
     if (busy.test) throw new StoreError('시험 호출이 이미 도는 중이에요', 409);
     busy.test = true;
     try {
-      const r = await once({ prompt: '한 문장으로 인사해 줘.', model, systemPrompt: '한국어 한 문장으로만 답한다.', ms: 45_000 });
-      if (r.error) return { ok: false, error: String(r.error).slice(0, 300), model, ms: r.ms };
-      return { ok: true, text: r.text.slice(0, 200), ms: r.ms, model, cost: r.cost };
+      const r = await eng.once({ prompt: '한 문장으로 인사해 줘.', model, systemPrompt: '한국어 한 문장으로만 답한다.', system: '한국어 한 문장으로만 답한다.', ms: 45_000, cwd: os.tmpdir() });
+      const shown = model ?? 'CLI 기본값';
+      if (r.error) return { ok: false, error: String(r.error).slice(0, 300), model: shown, ms: r.ms, engine: eng.id };
+      if (eng.id !== 'claude') { try { onVerified(eng.id); } catch { /* 표시용 */ } }
+      return { ok: true, text: String(r.text).slice(0, 200), ms: r.ms, model: shown, cost: r.cost ?? null, engine: eng.id, ...(r.tokens != null ? { tokens: r.tokens } : {}) };
     } finally { busy.test = false; }
   }
 
-  const models = () => [
-    { id: 'claude-opus-5-5', label: 'Opus — 깊게 생각하는 일', recommended: true },
-    { id: 'claude-sonnet-5-5', label: 'Sonnet — 빠른 일' },
-  ];
+  const models = () => claudeEng.models();
 
   async function suggest(aboutIn, { existing = [], presetNames = [], usedColors = [], workdirOf = () => '' } = {}) {
     const about = String(aboutIn ?? '').trim();
     if (about.length < 20 || about.length > 2000) throw new StoreError('하는 일은 20~2000자로 적어 주세요');
-    if (!(await claude()).loggedIn) throw new StoreError('Claude에 로그인해야 제안을 받을 수 있어요', 409);
+    // 기본 엔진으로 돌린다 (Claude면 지금 코드 그대로)
+    const eng = engines ? engineOr(engineOf() ?? 'claude') : claudeEng;
+    if (eng.id === 'claude') {
+      if (!(await claude()).loggedIn) throw new StoreError('Claude에 로그인해야 제안을 받을 수 있어요', 409);
+    } else if ((await eng.status()).loggedIn === false) throw new StoreError(`${labelOf(eng.id)}에 로그인해야 제안을 받을 수 있어요`, 409);
     if (busy.suggest) throw new StoreError('제안을 만드는 중이에요 — 끝나면 다시', 409);
     busy.suggest = true;
     try {
       // 보내는 것은 사람이 적은 하는 일과 부서 이름 목록뿐 (경로·파일 목록은 보내지 않는다)
-      const r = await once({ prompt: `사용자가 하는 일:\n${about}`, model: SUGGEST_MODEL, systemPrompt: suggestPrompt({ existing, presetNames }), ms: 90_000 });
+      const sys = suggestPrompt({ existing, presetNames });
+      const r = eng.id === 'claude'
+        ? await claudeEng.once({ prompt: `사용자가 하는 일:\n${about}`, model: SUGGEST_MODEL, systemPrompt: sys, ms: 90_000 })
+        : await eng.once({ prompt: `사용자가 하는 일:\n${about}`, system: sys, model: engineModel(eng.id) || null, ms: 90_000, cwd: os.tmpdir() });
       if (r.error && !r.text) return { depts: [], note: `제안을 받지 못했어요 — ${String(r.error).slice(0, 120)}` };
       return refineSuggestion(pickJson(r.text), { existing, usedColors, workdirOf });
     } finally { busy.suggest = false; }
@@ -201,7 +147,8 @@ export function createSetupAi({
   }
 
   async function codex() {
-    const sessions = fs.existsSync(path.join(home, '.codex', 'sessions'));
+    // CODEX_HOME이 있으면 그 폴더 (이 PC는 C 드라이브 codex 폴더) — 없으면 ~/.codex
+    const sessions = fs.existsSync(path.join(codexHome(home, env), 'sessions'));
     const found = await where('codex');
     return { sessions, cli: found[0] ?? null };
   }

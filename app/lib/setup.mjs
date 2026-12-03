@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { StoreError, stamp } from './store.mjs';
 import { checkVault, loadVault, parseVaultFile, splitFrontmatter } from './vault.mjs';
+import { modelOk, modelHint } from './engines/models.mjs';
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -296,6 +297,8 @@ export function createSetup({
     done: Object.fromEntries(STEPS.map((s) => [s, false])), skipped: [],
     completedAt: null, dismissedAt: null, nudge: true, workRoot: null, defaultModel: null,
     hooksBySetup: false, lastApply: null, draft: {},
+    // 멀티 엔진: engine = 기본 엔진 id(없으면 Claude), engines.<id> = { model, access, verifiedAt, noticed }
+    engine: null, engines: {},
   });
   function readState() {
     const raw = readText(stateFile);
@@ -303,7 +306,7 @@ export function createSetup({
     try {
       const j = JSON.parse(raw);
       const d = defaults();
-      return { ...d, ...j, done: { ...d.done, ...(j.done ?? {}) }, draft: j.draft && typeof j.draft === 'object' ? j.draft : {} };
+      return { ...d, ...j, done: { ...d.done, ...(j.done ?? {}) }, draft: j.draft && typeof j.draft === 'object' ? j.draft : {}, engines: j.engines && typeof j.engines === 'object' && !Array.isArray(j.engines) ? j.engines : {} };
     } catch { return defaults(); }
   }
   function writeState(s) {
@@ -316,6 +319,8 @@ export function createSetup({
   function updateState(fn) {
     const s = readState();
     if (!s.startedAt) s.startedAt = stamp(now());
+    // 기록이 이미 있는 보관함에서 처음 상태 파일이 생기면 "다시 보기"다 — 처음 실행으로 바뀌어 첫 화면이 세팅으로 넘어가면 안 된다
+    if (!fs.existsSync(stateFile) && recordCount() > 0) s.revisit = true;
     fn(s);
     return writeState(s);
   }
@@ -349,6 +354,31 @@ export function createSetup({
     if (model != null && !MODEL_RE.test(String(model))) throw new StoreError('모델 이름은 claude-로 시작하는 영문·숫자·점·빼기 3~60자');
     return updateState((s) => { s.defaultModel = model ?? null; }).defaultModel;
   }
+  // ── 멀티 엔진 칸 (화면이 PUT /state로는 못 고친다 — 전용 경로만) ──
+  const ENGINE_IDS = ['claude', 'codex', 'agy'];
+  const ACCESS = ['read', 'workspace', 'full'];
+  const engineCheck = (id) => { if (!ENGINE_IDS.includes(id)) throw new StoreError(`모르는 엔진: ${String(id).slice(0, 20)}`, 400); };
+  const slot = (st, id) => (st.engines[id] = st.engines[id] && typeof st.engines[id] === 'object' ? st.engines[id] : {});
+  function setEngine(id) {
+    if (id != null) engineCheck(id);
+    return updateState((st) => { st.engine = id ?? null; }).engine;
+  }
+  // Claude는 예전 defaultModel 칸, 다른 엔진은 engines.<id>.model (null = CLI 기본값)
+  function setEngineModel(engine, model) {
+    if (!engine || engine === 'claude') return setModel(model);
+    engineCheck(engine);
+    if (model != null && !modelOk(engine, String(model))) throw new StoreError(`모델 이름은 ${modelHint(engine)}`);
+    return updateState((st) => { slot(st, engine).model = model ?? null; }).engines[engine].model;
+  }
+  function setAccess(engine, access) {
+    engineCheck(engine);
+    if (engine === 'claude') throw new StoreError('Claude는 권한 결정 카드로 묻는다 — 쓰기 범위 칸이 없어요');
+    if (!ACCESS.includes(access)) throw new StoreError(`쓰기 범위는 ${ACCESS.join('·')} 중 하나`);
+    return updateState((st) => { slot(st, engine).access = access; }).engines[engine].access;
+  }
+  const markVerified = (engine) => { engineCheck(engine); return updateState((st) => { slot(st, engine).verifiedAt = stamp(now()).slice(0, 10); }); };
+  const markNoticed = (engine) => { engineCheck(engine); return updateState((st) => { slot(st, engine).noticed = true; }); };
+
   function setHooksBySetup(on) { return updateState((s) => { s.hooksBySetup = !!on; }); }
 
   const workRootOf = (s = readState()) => s.workRoot || path.dirname(brainDir);
@@ -368,6 +398,7 @@ export function createSetup({
     if (!exists) mode = records ? 'existing' : 'fresh';
     else if (state.completedAt) mode = 'done';
     else if (state.dismissedAt) mode = 'later';
+    else if (state.revisit) mode = 'existing';   // 쓰던 보관함에서 세팅을 열어 본 것
     else mode = 'resume';
     return {
       firstRun: mode === 'fresh' || mode === 'resume', mode, state, records,
@@ -435,7 +466,7 @@ export function createSetup({
       const body = raw != null ? (splitFrontmatter(raw)?.body ?? '') : d.rules;
       const { role, structured } = parseRole(body);
       return {
-        name: d.name, order: d.order ?? null, summary: d.summary ?? '', color: d.color ?? null, model: d.model ?? null,
+        name: d.name, order: d.order ?? null, summary: d.summary ?? '', color: d.color ?? null, model: d.model ?? null, engine: d.engine ?? null,
         workdir: d.workdir ?? '', match: Array.isArray(d.match) ? d.match : [], route: routes.get(d.name) ?? d.summary ?? '',
         role, structured, body,
         units: store.units(d.name).map((u) => ({ name: u.name, summary: u.summary ?? '' })),
@@ -575,7 +606,12 @@ export function createSetup({
       const keep = !!d.keep && !!cur;
       const it = { name, cur, keep, src: d };
       items.push(it);
-      if (keep) continue;
+      if (keep) {
+        // 그대로 둘 부서도 엔진은 바꿀 수 있다 (화면은 늘 engine: null|id를 보낸다)
+        it.engine = d.engine === undefined ? (cur.engine ?? null) : (d.engine == null || d.engine === '' ? null : String(d.engine));
+        if (it.engine != null && !ENGINE_IDS.includes(it.engine)) errors.push(`${tag}: 엔진은 claude·codex·agy 중 하나`);
+        continue;
+      }
       if (d.body != null && String(d.body).length > LIMIT.body) throw new StoreError(`${tag}: 본문은 ${LIMIT.body}자까지`, 400);
       const units = Array.isArray(d.units) ? d.units : [];
       if (units.length > LIMIT.units) throw new StoreError(`${tag}: 하위 항목은 ${LIMIT.units}개까지`, 400);
@@ -585,8 +621,15 @@ export function createSetup({
       it.route = oneLine(d.route).slice(0, 200);
       it.color = String(d.color ?? '');
       if (!COLOR_RE.test(it.color)) errors.push(`${tag}: 색은 #RRGGBB 모양이어야 해요`);
+      // engine: null(기본 엔진) | claude | codex | agy. 모델은 그 엔진(없으면 기본 엔진) 규칙으로 본다
+      it.engine = d.engine == null || d.engine === '' ? null : String(d.engine);
+      if (it.engine != null && !ENGINE_IDS.includes(it.engine)) errors.push(`${tag}: 엔진은 claude·codex·agy 중 하나`);
       it.model = d.model == null || d.model === '' ? null : String(d.model);
-      if (it.model != null && !MODEL_RE.test(it.model)) errors.push(`${tag}: 모델 이름이 이상해요 (claude-…)`);
+      {
+        const eng = it.engine ?? state.engine ?? 'claude';
+        if (it.model != null && eng === 'claude' && !MODEL_RE.test(it.model)) errors.push(`${tag}: 모델 이름이 이상해요 (claude-…)`);
+        else if (it.model != null && eng !== 'claude' && ENGINE_IDS.includes(eng) && !modelOk(eng, it.model)) errors.push(`${tag}: 모델 이름이 이상해요 (${modelHint(eng)})`);
+      }
       it.workdir = resolveWorkdir(d.workdir, name, workRoot);
       const why = dirProblem(it.workdir, { pick: true, home, allowUnder });
       if (why) errors.push(`${tag}: 작업 폴더 — ${why}`);
@@ -672,11 +715,19 @@ export function createSetup({
       const rel = `부서/${it.name}/규칙.md`;
       if (it.keep) {
         const before = readText(vaultAbs(rel));
-        if (before == null || (it.cur.order ?? null) === it.order) continue;
+        const orderSame = (it.cur.order ?? null) === it.order;
+        const engineSame = (it.cur.engine ?? null) === (it.engine ?? null);
+        if (before == null || (orderSame && engineSame)) continue;
         const f = splitFrontmatter(before);
         if (!f) continue;
-        const y = /^order:.*$/m.test(f.yaml) ? f.yaml.replace(/^order:.*$/m, `order: ${it.order}`) : f.yaml.replace(/^(name:.*)$/m, `$1\norder: ${it.order}`);
-        put(rel, before.replace(f.yaml, y), `순서 ${it.cur.order ?? '없음'} → ${it.order}`);
+        let y = f.yaml;
+        if (!orderSame) y = /^order:.*$/m.test(y) ? y.replace(/^order:.*$/m, `order: ${it.order}`) : y.replace(/^(name:.*)$/m, `$1\norder: ${it.order}`);
+        if (!engineSame) {
+          if (it.engine == null) y = y.replace(/^engine:.*\r?\n?/m, '');
+          else y = /^engine:.*$/m.test(y) ? y.replace(/^engine:.*$/m, `engine: ${it.engine}`) : y.replace(/^(name:.*)$/m, `$1\nengine: ${it.engine}`);
+        }
+        const notes = [!orderSame ? `순서 ${it.cur.order ?? '없음'} → ${it.order}` : null, !engineSame ? `엔진 ${it.cur.engine ?? '기본'} → ${it.engine ?? '기본'}` : null].filter(Boolean).join(' · ');
+        put(rel, before.replace(f.yaml, y), notes);
         continue;
       }
       if (it.bad || !it.name || NAME_BAD.test(it.name)) continue;
@@ -693,8 +744,9 @@ export function createSetup({
             const s = splitFrontmatter(t);
             const data = { ...(s ? parseYaml(s.yaml) ?? {} : {}), type: '부서', name: it.name, order: it.order, workdir: it.workdir, color: it.color };
             if (it.model) data.model = it.model; else delete data.model;
+            if (it.engine) data.engine = it.engine; else delete data.engine;
             if (it.summary) data.summary = it.summary;
-            const ord = { type: data.type, name: data.name, order: data.order, summary: data.summary, workdir: data.workdir, color: data.color, model: data.model, match: data.match };
+            const ord = { type: data.type, name: data.name, order: data.order, summary: data.summary, workdir: data.workdir, color: data.color, model: data.model, engine: data.engine, match: data.match };
             for (const k of Object.keys(ord)) if (ord[k] === undefined) delete ord[k];
             t = fm({ ...ord, ...data }) + (s ? s.body : t);
           } else if (fs.existsSync(vaultAbs(r))) continue;   // 이미 있는 하위·공정 문서는 건드리지 않는다
@@ -711,7 +763,7 @@ export function createSetup({
         }
         continue;
       }
-      const data = { type: '부서', name: it.name, order: it.order, ...(it.summary ? { summary: it.summary } : {}), workdir: it.workdir, color: it.color, ...(it.model ? { model: it.model } : {}), ...(it.match.length ? { match: it.match } : {}) };
+      const data = { type: '부서', name: it.name, order: it.order, ...(it.summary ? { summary: it.summary } : {}), workdir: it.workdir, color: it.color, ...(it.model ? { model: it.model } : {}), ...(it.engine ? { engine: it.engine } : {}), ...(it.match.length ? { match: it.match } : {}) };
       put(rel, fm(data) + it.body);
       it.units.forEach((u, k) => {
         const ur = `부서/${it.name}/하위/${u.name}.md`;
@@ -930,7 +982,7 @@ export function createSetup({
   }
 
   return {
-    status, readState, patchState, dismiss, complete, setModel, setHooksBySetup, preflight, presets, listDepts,
+    status, readState, patchState, dismiss, complete, setModel, setHooksBySetup, setEngine, setEngineModel, setAccess, markVerified, markNoticed, preflight, presets, listDepts,
     planChief, applyChief, planDepts, applyDepts, undoLast, dirs, makeDir, workdirOf, resolveWorkdir,
     changeWorkRoot: (oldRoot, newRoot) => {
       let n = 0;

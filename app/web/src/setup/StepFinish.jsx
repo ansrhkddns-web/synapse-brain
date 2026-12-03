@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { CopyLine, Foot, STEP_NAMES, StatusRow } from './bits.jsx';
-import { claudeText } from './StepAi.jsx';
+import { engineText, normalizeAi } from './EngineCard.jsx';
 
 const FALLBACK_TASK = { dept: '비서실', text: '이 PC의 작업 루트에 어떤 프로젝트 폴더가 있는지 정리해 줘' };
 
@@ -30,7 +30,15 @@ export function StepFinish({ w }) {
 
   const paths = st?.paths ?? w.paths;
   const appDir = paths.brain ? `${paths.brain}\\app` : '<설치 폴더>\\app';
-  const loggedIn = !!ai?.claude?.loggedIn;
+  // 기본 엔진을 쓸 수 있나 (멀티엔진 설계서 6.4) — 옛 서버면 Claude 로그인 그대로
+  const n = normalizeAi(ai && Object.keys(ai).length ? ai : null);
+  const defE = n?.defEngine ?? null;
+  const loggedIn = n?.multi ? !!defE?.usable : !!ai?.claude?.loggedIn;
+  const defLabel = defE?.label ?? 'Claude';
+  const others = (n?.engines ?? []).filter((e) => !e.isDefault);
+  const showOthers = !!n?.multi && (defE?.id !== 'claude' || others.some((e) => e.installed));
+  const onlyClaude = !showOthers && defE?.id === 'claude';
+  const defModel = !defE ? '—' : defE.id === 'claude' ? (ai?.defaultModel ?? '—') : (defE.models.find((m) => (m.id ?? null) === defE.model)?.label ?? defE.model ?? 'CLI 기본값 따름');
   const skipped = (w.state.skipped ?? []).filter((k) => k !== 'finish');
   const vaultRow = (st?.preflight ?? []).find((r) => r.key === 'vault');
   const packs = w.state.draft?.depts?.packs ?? [];
@@ -64,10 +72,11 @@ export function StepFinish({ w }) {
         )}
         <StatusRow tone="done" name="설치 폴더" value={paths.brain} />
         <StatusRow tone={paths.workRoot ? 'done' : 'wait'} name="작업 루트" value={paths.workRoot} />
-        <StatusRow tone={!ai ? 'off' : loggedIn ? 'done' : 'wait'} name="Claude" value={claudeText(ai?.claude)} />
-        <StatusRow tone={ai?.defaultModel ? 'done' : 'off'} name="기본 모델" value={ai?.defaultModel ?? '—'} />
+        <StatusRow tone={!ai ? 'off' : loggedIn ? 'done' : 'wait'} name="기본 엔진" value={onlyClaude || !defE ? engineText(defE) : `${defLabel} · ${engineText(defE)}`} />
+        <StatusRow tone={defModel !== '—' ? 'done' : 'off'} name="기본 모델" value={defModel} />
+        {showOthers && <StatusRow tone={others.some((e) => e.usable) ? 'done' : 'off'} name="다른 엔진" value={others.map((e) => `${e.label} ${engineText(e)}`).join(' · ')} />}
         <StatusRow tone={hooks?.installed ? 'done' : 'off'} name="전역 훅" value={!hooks ? '—' : hooks.installed ? `설치됨 · 사건 ${hooks.events?.length ?? 8}종` : '설치 안 함 — 두뇌가 띄운 세션만 기록돼요'} />
-        <StatusRow tone={ai?.codex?.sessions ? 'done' : 'off'} name="코덱스" value={!ai ? '—' : ai.codex?.sessions ? '기록 찾음 — 30초마다 읽어 옵니다' : '코덱스를 쓰지 않는 PC예요. 할 일은 없어요'} />
+        {!n?.multi && <StatusRow tone={ai?.codex?.sessions ? 'done' : 'off'} name="코덱스" value={!ai ? '—' : ai.codex?.sessions ? '기록 찾음 — 30초마다 읽어 옵니다' : '코덱스를 쓰지 않는 PC예요. 할 일은 없어요'} />}
         <StatusRow tone={depts?.length ? 'done' : 'off'} name={`부서 ${depts?.length ?? ''}`}>
           <span className="su-chips">{(depts ?? []).map((d) => <span key={d.name} className="su-chip"><span className="dot" style={{ '--c': d.color }} />{d.name}</span>)}</span>
         </StatusRow>
@@ -86,7 +95,7 @@ export function StepFinish({ w }) {
               {(depts?.length ? depts : [{ name: '비서실' }]).map((d) => <option key={d.name} value={d.name}>{d.name}</option>)}
             </select>
           </label>
-          <span className="su-hint">{loggedIn ? '실제 호출이라 사용량이 들어요.' : 'Claude에 로그인해야 맡길 수 있어요 — AI 연결 단계에서 로그인하세요.'}</span>
+          <span className="su-hint">{loggedIn ? '실제 호출이라 사용량이 들어요.' : `${defLabel}에 로그인해야 맡길 수 있어요 — AI 연결 단계에서 로그인하세요.`}</span>
           <span className="grow" />
           <button className="btn" disabled={!loggedIn || busy || !text.trim()} onClick={give}>{busy ? '맡기는 중…' : '맡기기'}</button>
         </div>

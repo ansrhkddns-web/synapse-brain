@@ -1,78 +1,107 @@
-// 2단계 AI 연결: Claude 로그인·기본 모델·시험 호출 · 전역 훅 · 코덱스 · 도구 (설계서 7.4)
+// 2단계 AI 연결: 기본 엔진 · 엔진 카드(Claude·Codex·Antigravity) · 전역 훅 · 도구 (멀티엔진 설계서 6.1, 처음세팅 설계서 7.4)
 //   앱은 비밀번호·토큰을 받지 않는다. 로그인은 서버가 띄운 창에서 사람이 한다
+//   옛 서버(engines 없음)면 Claude 카드 하나 + 「코덱스 — 감지만」으로 지금 화면 그대로
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { Confirm, CopyLine, Foot, Fold, MODEL_RE, StatusRow } from './bits.jsx';
+import { Confirm, Foot, Fold, StatusRow } from './bits.jsx';
+import { EngineCard, ModelPicker, engineLabel, normalizeAi, sortEngines } from './EngineCard.jsx';
 
-const FALLBACK_MODELS = [
-  { id: 'claude-opus-5-5', label: 'Opus — 깊게 생각하는 일', recommended: true },
-  { id: 'claude-sonnet-5-5', label: 'Sonnet — 빠른 일' },
-];
-
-export function claudeText(c) {
-  if (!c) return '확인 중…';
-  if (!c.found) return '실행 파일을 못 찾았어요 — 패키지 설치를 다시 해 주세요';
-  if (c.loggedIn) return `로그인됨 · ${c.authMethod ?? '계정'}`;
-  return '로그인 안 됨';
-}
+export { claudeText, engineText } from './EngineCard.jsx';
 
 export function StepAi({ w }) {
   const [ai, setAi] = useState(null);
   const [aiErr, setAiErr] = useState(null);
   const [tools, setTools] = useState(null);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [login, setLogin] = useState(null);   // null | 'wait' | 'stopped' | 오류 글
-  const [manual, setManual] = useState(false);
-  const [test, setTest] = useState(null);     // null | 'busy' | 결과
-  const [custom, setCustom] = useState('');
-  const [modelMsg, setModelMsg] = useState(null);
-  const [confirm, setConfirm] = useState(null);   // 'install' | 'remove'
+  const [login, setLogin] = useState(null);   // null | { id, state: 'wait' | 'stopped' | 오류 글 }
+  const [modelMsg, setModelMsg] = useState(null);   // { id, text }
+  const [accessMsg, setAccessMsg] = useState(null); // { id, text }
+  const [engMsg, setEngMsg] = useState(null);
+  const [auto, setAuto] = useState(null);      // /ai/auto가 이번에 골랐으면 { engine }
+  const [caps, setCaps] = useState(() => new Set());   // 「되는 것/안 되는 것」을 펼친 엔진
+  const [confirm, setConfirm] = useState(null);   // 'install' | 'remove' | { kind: 'full'|'agy'|'switch', id, ... }
   const [hookMsg, setHookMsg] = useState(null);
   const [undoHook, setUndoHook] = useState(false);
   const polls = useRef(0);
   const pollT = useRef(null);
   const undoT = useRef(null);
 
-  const loadAi = async () => {
-    try { const a = await api.setupAi(); setAi(a); setAiErr(null); return a; } catch (e) { setAiErr(e.message); return null; }
+  const loadAi = async (opts) => {
+    try { const a = await api.setupAi(opts); setAi(a); setAiErr(null); return a; } catch (e) { setAiErr(e.message); return null; }
   };
   useEffect(() => {
     loadAi();
+    // 세팅 중에만 한 번 자동 선택 (단독 화면 #/setup/ai에서는 부르지 않는다 — 설계서 6.6)
+    if (!w.only) api.setupAuto().then((r) => { if (r?.picked && r.engine) { setAuto({ engine: r.engine }); loadAi(); } }).catch(() => { /* 옛 서버 */ });
     api.setupTools().then((t) => setTools(t.tools ?? [])).catch(() => setTools([]));
     return () => { clearTimeout(pollT.current); clearTimeout(undoT.current); };
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const claude = ai?.claude;
-  const loggedIn = !!claude?.loggedIn;
-  const models = ai?.models?.length ? ai.models : FALLBACK_MODELS;
-  const model = ai?.defaultModel ?? models.find((m) => m.recommended)?.id ?? models[0].id;
-  const known = models.some((m) => m.id === model);
-  const [customOn, setCustomOn] = useState(false);
-  useEffect(() => { if (ai && !known) { setCustomOn(true); setCustom(model); } }, [ai]); // eslint-disable-line react-hooks/exhaustive-deps
+  const n = normalizeAi(ai);
+  const multi = !!n?.multi;
+  const byId = (id) => n?.engines.find((e) => e.id === id);
+  const def = n?.defEngine;
+  const defOk = !!def?.usable;
+  const patchEngine = (id, p) => setAi((a) => {
+    if (!a) return a;
+    const next = { ...a, engines: Array.isArray(a.engines) ? a.engines.map((e) => (e.id === id ? { ...e, ...p } : e)) : a.engines };
+    if (id === 'claude' && 'model' in p) next.defaultModel = p.model;
+    return next;
+  });
 
-  // 3초마다 상태를 다시 잰다 (100번까지). 로그인되면 멈춘다
-  const poll = () => {
+  // 3초마다 상태를 다시 잰다 (100번까지). 그 엔진이 로그인되면 멈춘다
+  const poll = (id) => {
     clearTimeout(pollT.current);
     pollT.current = setTimeout(async () => {
       polls.current += 1;
-      const a = await loadAi();
-      if (a?.claude?.loggedIn) { setLogin(null); return; }
-      if (polls.current >= 100) { setLogin('stopped'); return; }
-      poll();
+      const e = normalizeAi(await loadAi())?.engines.find((x) => x.id === id);
+      if (e?.loggedIn === true) { setLogin(null); return; }
+      if (polls.current >= 100) { setLogin({ id, state: 'stopped' }); return; }
+      poll(id);
     }, 3000);
   };
-  const openLogin = async () => {
-    try { await api.setupLogin(); } catch (e) { if (e.status !== 409) { setLogin(e.message); return; } }
-    polls.current = 0; setLogin('wait'); poll();
+  const openLogin = async (id) => {
+    try { await api.setupLogin(multi ? id : undefined); } catch (e) { if (e.status !== 409) { setLogin({ id, state: e.message }); return; } }
+    polls.current = 0; setLogin({ id, state: 'wait' }); poll(id);
   };
+  const recheck = (id) => { polls.current = 0; setLogin({ id, state: 'wait' }); poll(id); };
 
-  const pickModel = async (id) => {
+  const pickModel = async (id, model) => {
     setModelMsg(null);
-    try { const r = await api.setupModel(id); setAi((a) => ({ ...a, defaultModel: r.defaultModel ?? id })); } catch (e) { setModelMsg(e.message); }
+    try {
+      const r = await (multi ? api.setupModel(model, id) : api.setupModel(model));
+      patchEngine(id, { model: id === 'claude' ? (r.defaultModel ?? r.model ?? model) : (r.model !== undefined ? r.model : model) });
+    } catch (e) { setModelMsg({ id, text: e.message }); }
   };
-  const runTest = async () => {
-    setTest('busy');
-    try { setTest(await api.setupTest(model)); } catch (e) { setTest({ ok: false, error: e.message }); }
+  const setAccess = async (id, access, ok = false) => {
+    setAccessMsg(null);
+    if (access === 'full' && !ok) { setConfirm({ kind: 'full', id }); return; }
+    try { const r = await api.setupAccess(id, access, ok); patchEngine(id, { access: r.access ?? access }); } catch (e) { setAccessMsg({ id, text: e.message }); }
+    setConfirm(null);
+  };
+  const openCaps = (id) => setCaps((s) => new Set(s).add(id));
+  const toggleCaps = (id) => setCaps((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x; });
+
+  // 기본 엔진 고르기: agy를 처음이면 약관 확인 → 돌고 있는 작업이 있으면 확인 → 저장 (설계서 6.2)
+  const running = async () => { try { const s = await api.state(); return (s.tasks ?? []).filter((t) => t.runtime?.phase).length; } catch { return 0; } };
+  const makeDefault = async (id, { noticed = false, checked = false, after = null } = {}) => {
+    setEngMsg(null);
+    if (id !== 'claude') openCaps(id);
+    if (id === 'agy' && !noticed && !byId('agy')?.noticed) { setConfirm({ kind: 'agy', id, after }); return; }
+    if (!checked && id !== n?.def) {
+      const cnt = await running();
+      if (cnt > 0) { setConfirm({ kind: 'switch', id, n: cnt, noticed, after }); return; }
+    }
+    try {
+      const r = await api.setupEngine(id, noticed);
+      setAi((a) => ({ ...a, engine: r.engine ?? id, effective: r.effective ?? id }));
+      setAuto(null); setConfirm(null);
+      loadAi();
+      after?.();
+    } catch (e) {
+      if (e.status === 428) { setConfirm({ kind: 'agy', id, after }); return; }
+      setConfirm(null); setEngMsg(e.message);
+    }
   };
 
   const hooks = ai?.hooks;
@@ -89,57 +118,52 @@ export function StepAi({ w }) {
 
   const appDir = w.paths.brain ? `${w.paths.brain}\\app` : '<설치 폴더>\\app';
   const found = (tools ?? []).filter((t) => t.found).length;
+  // 여럿이 로그인돼 있는데 아직 안 골랐으면 다음 버튼이 추천을 저장하고 넘어간다
+  const needPick = multi && !w.only && n.picked == null && n.usable.length > 1 && !!n.suggested;
+  const goNext = () => w.next('ai', { also: !defOk });
+  const next = () => (needPick ? makeDefault(n.suggested, { after: goNext }) : goNext());
+  const cards = n ? sortEngines(n.engines) : [];
 
   return (
     <div>
       <h1 className="su-h1">AI 연결</h1>
-      <p className="su-sub">부서 세션을 돌리는 Claude에 로그인하고, 바깥에서 연 세션도 기록할지 고릅니다.</p>
+      <p className="su-sub">부서 세션을 돌릴 AI를 고릅니다. 쓰는 것 하나만 로그인하면 돼요.</p>
       {aiErr && <div className="su-warn err">{aiErr}</div>}
+      {multi && n.usable.length === 0 && <div className="su-warn">아직 로그인된 AI가 없어요. 쓰는 것 하나에 로그인하세요.</div>}
 
-      <section className="su-card">
-        <h2 className="su-h2">Claude <span className="muted">— 부서 세션을 돌리는 본체 (필수)</span></h2>
-        <StatusRow tone={!claude ? 'off' : loggedIn ? 'done' : claude.found ? 'wait' : 'err'} name="로그인" value={claudeText(claude)}>
-          {claude?.found && !loggedIn && <button className="btn sm" onClick={openLogin} disabled={login === 'wait'}>로그인 창 열기</button>}
-          {login === 'stopped' && <button className="btn sm" onClick={() => { polls.current = 0; setLogin('wait'); poll(); }}>다시 확인</button>}
-        </StatusRow>
-        {login === 'wait' && <div className="su-note">브라우저가 열리면 직접 로그인하세요. 앱은 비밀번호나 토큰을 받지 않아요. 로그인하면 여기가 저절로 바뀝니다.</div>}
-        {login && !['wait', 'stopped'].includes(login) && <div className="su-warn">{login}</div>}
-        {claude?.found && !loggedIn && (
-          <div className="su-sub-line">
-            <Fold label="직접 하기" open={manual} onToggle={() => setManual((v) => !v)} />
-            {manual && <CopyLine text={`& "${appDir}\\node_modules\\@anthropic-ai\\claude-agent-sdk-win32-x64\\claude.exe" auth login`} />}
-          </div>
-        )}
-        <StatusRow tone={ai ? 'done' : 'off'} name="기본 모델" value={null}>
-          <div className="seg sm" role="radiogroup" aria-label="기본 모델">
-            {models.map((m) => (
-              <button key={m.id} className={!customOn && model === m.id ? 'on' : ''} onClick={() => { setCustomOn(false); pickModel(m.id); }} title={m.id}>{m.label?.split(' — ')[0] ?? m.id}</button>
-            ))}
-            <button className={customOn ? 'on' : ''} onClick={() => setCustomOn(true)}>직접 입력</button>
-          </div>
-        </StatusRow>
-        {customOn && (
-          <div className="su-inline">
-            <input className="su-input mono" value={custom} placeholder="claude-…" onChange={(e) => setCustom(e.target.value.trim())}
-              onKeyDown={(e) => { if (e.key === 'Enter' && MODEL_RE.test(custom)) pickModel(custom); }} />
-            <button className="btn sm" disabled={!MODEL_RE.test(custom) || custom === model} onClick={() => pickModel(custom)}>이 모델로</button>
-            <span className="su-hint">{custom && !MODEL_RE.test(custom) ? 'claude-로 시작하는 모델 이름이어야 해요' : '직접 넣은 이름은 시험 호출로 확인해 보세요'}</span>
-          </div>
-        )}
-        <div className="su-hint">{models.find((m) => m.id === model)?.label ?? model} · 부서마다 따로 바꿀 수 있어요</div>
-        {modelMsg && <div className="su-warn">{modelMsg}</div>}
-        <div className="su-test">
-          <button className="btn sm" onClick={runTest} disabled={!loggedIn || test === 'busy'}>시험 호출 한 번</button>
-          <span className="su-hint">{test === 'busy' ? '응답 기다리는 중…'
-            : test?.ok ? `응답 받음 · ${((test.ms ?? 0) / 1000).toFixed(1)}초 · ${test.model ?? model}`
-              : test ? test.error ?? '실패' : loggedIn ? '실제 호출이라 사용량이 조금 들어요' : '로그인하면 쓸 수 있어요'}</span>
-        </div>
-        {test?.ok && test.text && <div className="su-quote">{test.text}</div>}
-      </section>
+      {multi && (
+        <section className="su-card">
+          <h2 className="su-h2">기본 엔진</h2>
+          <StatusRow tone={defOk ? 'done' : 'wait'} name="기본 엔진" value={null}>
+            <div className="seg sm" role="radiogroup" aria-label="기본 엔진">
+              {n.engines.map((e) => (
+                <button key={e.id} className={e.isDefault ? 'on' : ''} disabled={!e.usable}
+                  title={!e.installed ? '설치 안 됨' : !e.usable ? '로그인 안 됨' : n.suggested === e.id && n.picked == null ? '추천' : e.label}
+                  onClick={() => !e.isDefault && makeDefault(e.id)}>{e.label}</button>
+              ))}
+            </div>
+          </StatusRow>
+          {auto?.engine && byId(auto.engine)?.isDefault
+            ? <div className="su-hint">{engineLabel(auto.engine)} 하나만 로그인되어 있어 기본으로 골랐어요 · 바꾸려면 위에서 고르세요</div>
+            : needPick && <div className="su-hint">{engineLabel(n.suggested)}를 추천해요 — 로그인된 것 가운데 골라 주세요</div>}
+          {engMsg && <div className="su-warn">{engMsg}</div>}
+          {def?.installed && <ModelPicker key={def.id} e={def} onPick={(m) => pickModel(def.id, m)} />}
+          <div className="su-hint">부서마다 엔진과 모델을 따로 바꿀 수 있어요</div>
+        </section>
+      )}
+
+      {cards.map((e) => (
+        <EngineCard key={e.id} e={e} multi={multi} appDir={appDir} login={login} onLogin={openLogin} onRecheck={recheck}
+          onPick={pickModel} modelMsg={modelMsg?.id === e.id ? modelMsg.text : null}
+          onMakeDefault={(id) => makeDefault(id)} capsOpen={caps.has(e.id)} onCaps={toggleCaps}
+          onAccess={setAccess} accessMsg={accessMsg?.id === e.id ? accessMsg.text : null}
+          onRefind={() => loadAi({ fresh: true })} onTested={(id) => id === 'agy' && loadAi({ fresh: true })} />
+      ))}
+      {!n && !aiErr && <section className="su-card"><div className="su-hint">AI를 찾는 중…</div></section>}
 
       <section className="su-card">
         <h2 className="su-h2">Claude Code 세션 기록 <span className="muted">— 전역 훅 (선택)</span></h2>
-        <p className="su-p">데스크톱 앱·터미널에서 직접 연 Claude Code 세션도 작업으로 기록하고, 여기서 멈추거나 지시를 이을 수 있게 합니다.</p>
+        <p className="su-p">데스크톱 앱·터미널에서 직접 연 Claude Code 세션도 작업으로 기록하고, 여기서 멈추거나 지시를 이을 수 있게 합니다.{multi && ' Claude Code 세션에만 해당해요.'}</p>
         <StatusRow tone={hooks?.installed ? 'done' : 'off'} name="상태" value={hooks?.error ? '' : hooks?.installed ? `설치됨 · 사건 ${hooks.events?.length ?? hooks.all ?? 8}종` : hooks ? '설치 안 함 — 두뇌가 띄운 세션만 기록돼요' : '확인 중…'}>
           {hooks && !hooks.error && (hooks.installed
             ? <button className="btn sm danger" onClick={() => setConfirm('remove')}>훅 제거</button>
@@ -159,11 +183,13 @@ export function StepAi({ w }) {
         {hookMsg && <div className="su-warn">{hookMsg}</div>}
       </section>
 
-      <section className="su-card">
-        <h2 className="su-h2">코덱스 <span className="muted">— 감지만</span></h2>
-        <StatusRow tone={ai?.codex?.sessions ? 'done' : 'off'} name="기록" value={!ai ? '확인 중…' : ai.codex?.sessions ? '기록 찾음 — 30초마다 읽어 옵니다' : '코덱스를 쓰지 않는 PC예요. 할 일은 없어요'} />
-        {ai?.codex?.cli && <StatusRow tone="done" name="명령줄" value={ai.codex.cli} />}
-      </section>
+      {!multi && (
+        <section className="su-card">
+          <h2 className="su-h2">코덱스 <span className="muted">— 감지만</span></h2>
+          <StatusRow tone={ai?.codex?.sessions ? 'done' : 'off'} name="기록" value={!ai ? '확인 중…' : ai.codex?.sessions ? '기록 찾음 — 30초마다 읽어 옵니다' : '코덱스를 쓰지 않는 PC예요. 할 일은 없어요'} />
+          {ai?.codex?.cli && <StatusRow tone="done" name="명령줄" value={ai.codex.cli} />}
+        </section>
+      )}
 
       <section className="su-card">
         <h2 className="su-h2">이 PC의 도구 <span className="muted">— 표시만</span></h2>
@@ -189,13 +215,29 @@ export function StepAi({ w }) {
         <Confirm title="훅을 제거합니다" ok="제거" danger body={<p>훅만 뺍니다. 다른 설정은 그대로예요.</p>}
           onOk={() => hookRun('remove')} onCancel={() => setConfirm(null)} />
       )}
+      {confirm?.kind === 'full' && (
+        <Confirm title={`${engineLabel(confirm.id)}가 PC 어디든 고칠 수 있게 합니다`} ok="전부로" danger
+          body={<p>작업 폴더 밖의 파일도 묻지 않고 고치고 명령을 실행합니다. 보관함 보호는 실행 뒤 검사로만 합니다.</p>}
+          onOk={() => setAccess(confirm.id, 'full', true)} onCancel={() => setConfirm(null)} />
+      )}
+      {confirm?.kind === 'agy' && (
+        <Confirm title="Antigravity를 다른 프로그램이 대신 실행합니다" ok="기본으로 쓰기"
+          body={<p>SYNAPSE BRAIN이 이 PC의 agy를 백그라운드로 실행합니다. 쓰는 요금제에서 이렇게 써도 되는지는 Google 안내를 직접 확인해 주세요.</p>}
+          onOk={() => makeDefault(confirm.id, { noticed: true, after: confirm.after })} onCancel={() => setConfirm(null)} />
+      )}
+      {confirm?.kind === 'switch' && (
+        <Confirm title="기본 엔진을 바꿉니다" ok="바꾸기"
+          body={<p>지금 진행 중인 작업 {confirm.n}개는 시작한 엔진으로 끝까지 갑니다. 새 작업부터 {engineLabel(confirm.id)}로 돌아요.</p>}
+          onOk={() => makeDefault(confirm.id, { noticed: confirm.noticed, checked: true, after: confirm.after })} onCancel={() => setConfirm(null)} />
+      )}
 
       <Foot>
         {!w.only && <button className="btn ghost" onClick={w.back}>← 뒤로</button>}
         <span className="grow" />
         {w.only ? <button className="btn primary" onClick={() => w.exit()}>닫기</button> : (<>
+          {needPick && <span className="su-hint">고르지 않으면 {engineLabel(n.suggested)}로 시작해요</span>}
           <button className="btn" onClick={() => w.next('ai', { skip: true })}>이 단계 건너뛰기</button>
-          <button className="btn primary" onClick={() => w.next('ai', { also: !loggedIn })}>{loggedIn ? '다음: 관제실 →' : '로그인 없이 다음 →'}</button>
+          <button className="btn primary" onClick={next}>{defOk ? '다음: 관제실 →' : '로그인 없이 다음 →'}</button>
         </>)}
       </Foot>
     </div>

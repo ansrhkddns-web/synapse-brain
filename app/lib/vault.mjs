@@ -10,7 +10,7 @@ export const PROCESS_STATUS = ['가동', '정지'];
 // 공정 실행기 상태: 대기(다음 단계 실행 전) · 대기열 · 실행 · 승인대기 · 실패 · 끝
 export const PROCESS_PHASE = ['대기', '대기열', '실행', '승인대기', '실패', '끝'];
 // 선택: 부서가 올린 선택지 / 권한: 도구 사용 허락 요청(서버가 만듦)
-export const DECISION_KIND = ['선택', '권한', '기억', '스킬'];   // 기억 = 기억 카드 후보 결재, 스킬 = 배움을 스킬로 만들지 결재 (둘 다 세션을 깨우지 않음)
+export const DECISION_KIND = ['선택', '권한', '기억', '스킬', '보호'];   // 기억 = 기억 카드 후보 결재, 스킬 = 배움을 스킬로 만들지 결재, 보호 = Codex·agy 실행 중 보관함 보호 폴더가 바뀜 (셋 다 세션을 깨우지 않음)
 
 // 종류별: 들어갈 폴더, 파일 이름(=ID) 형식, 꼭 있어야 할 칸, 허용 칸
 const KINDS = {
@@ -31,7 +31,7 @@ const KINDS = {
   },
   일지: { dir: '일지', id: /^(\d{4}-\d{2}-\d{2})$/, required: ['date'], allowed: [] },
   // match: PC에서 도는 바깥 일(Claude Code 세션·AI 프로그램)을 이 부서·하위 항목 일로 볼 경로 조각 (lib/activity.mjs)
-  부서: { dir: '부서', required: ['name', 'workdir'], allowed: ['order', 'summary', 'color', 'model', 'match'] },
+  부서: { dir: '부서', required: ['name', 'workdir'], allowed: ['order', 'summary', 'color', 'model', 'match', 'engine'] },
   // 부서 안의 하위 항목(팀·시리즈·채널): 부서/<부서>/하위/<이름>.md
   // generated·date·updated: 서버가 날마다 다시 쓰는 하위 문서(비서실/일정비서 — lib/today.mjs)
   하위: { dir: '부서', required: ['name', 'dept'], allowed: ['order', 'summary', 'color', 'workdir', 'match', 'commands', 'generated', 'date', 'updated'] },
@@ -241,6 +241,8 @@ export function checkVault(vault) {
     }
     if (d.type === '부서') {
       if (d.order != null && !Number.isInteger(d.order)) err(f, 'order는 정수');
+      // engine: 이 부서를 돌릴 AI (없으면 처음 세팅의 기본 엔진)
+      if (d.engine != null && !['claude', 'codex', 'agy'].includes(d.engine)) err(f, 'engine은 claude·codex·agy 중 하나');
       if (f.rel !== `부서/${d.name}/규칙.md`) err(f, `부서 파일은 부서/${d.name}/규칙.md 이어야 함`);
       if (d.workdir && !fs.existsSync(d.workdir)) warn(f, `작업 폴더가 없음: ${d.workdir}`);
     }

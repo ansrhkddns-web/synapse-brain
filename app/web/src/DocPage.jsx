@@ -8,7 +8,7 @@ import { RightSidebar } from './RightSidebar.jsx';
 import { TodayCards, isToday } from './TodayCards.jsx';
 // 편집기(CodeMirror)는 편집을 열 때만 불러온다
 const LiveEditor = lazy(() => import('./editor/LiveEditor.jsx').then((m) => ({ default: m.LiveEditor })));
-import { DeptTag, EditableTitle, Kind, LastRun, RunMeta, StatusTag } from './TaskBits.jsx';
+import { DeptTag, ENGINE_NAMES, EditableTitle, Kind, LastRun, RunMeta, StatusTag, sessionEngine, sessionShort } from './TaskBits.jsx';
 import { OPEN_STATUSES, linkTarget, scheduleText, shortTime, toolName } from './util.js';
 
 const TYPE_KO = { 작업: '작업', 결정: '결정', 보고서: '보고서', 일지: '일지', 지표: '지표', 부서: '부서', 하위: '하위 항목', 총괄: '총괄', 참고: '참고', 폴더: '폴더', 주인말: '주인 말', 검수판정: '검수 판정', 세션지시: '세션 지시', 기억카드: '기억 카드', 배움: '배움' };
@@ -99,7 +99,7 @@ function Props({ d, task, ctx, pending }) {
   if (d.updated) rows.push(['고친 때', <span key="u" className="mono">{String(d.updated).replace('T', ' ')}</span>]);
   if (d.date) rows.push(['날짜', <span key="dt" className="mono">{d.date}</span>]);
   if (d.path) rows.push(['원본', <span key="pa" className="mono faint" style={{ overflowWrap: 'anywhere' }}>{d.path}</span>]);
-  if (d.session) rows.push(['세션', <span key="se" className="mono faint">{String(d.session).slice(0, 8)}…</span>]);
+  if (d.session) rows.push(['세션', <span key="se" className="mono faint">{sessionEngine(d.session) ? `${ENGINE_NAMES[sessionEngine(d.session)]} · ` : ''}{sessionShort(d.session)}…</span>]);
   if (!rows.length) return null;
   return <div className="props">{rows.map(([k, v]) => [<div key={`${k}k`} className="pk">{k}</div>, <div key={`${k}v`} className="pv">{v}</div>])}</div>;
 }
@@ -212,6 +212,7 @@ function Session({ task, ctx }) {
   const running = task.runtime?.phase === '실행';
   return (
     <div className="chat">
+      {sessionEngine(task.session) && <div className="runmeta"><span>두뇌가 받은 진행 기록이에요 ({ENGINE_NAMES[sessionEngine(task.session)]})</span></div>}
       {!running && <LastRun run={task.runtime?.lastRun} />}
       {msgs.map((m) => {
         const me = m.role === 'user';

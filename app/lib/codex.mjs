@@ -16,7 +16,8 @@ import { TAG, AUTO_NAME, turnEndStatus } from './worklog.mjs';
 
 export const CODEX_TAG = '코덱스';
 export const CALL_TAG = '코덱스호출';
-export const CODEX_HOME = path.join(os.homedir(), '.codex');
+// CODEX_HOME이 있으면 그 폴더 (Codex CLI 규칙과 같다), 없으면 ~/.codex
+export const CODEX_HOME = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const AUTO = '자동배정';
 const FALLBACK = '비정규직';
 const RECENT_MS = 24 * 3600_000;
@@ -159,7 +160,9 @@ export function listRollouts(home = CODEX_HOME) {
   return out;
 }
 
-export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () => Date.now(), perTick = 60, owner = () => null }) {
+export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () => Date.now(), perTick = 60, owner = () => null, skip = () => false }) {
+  // skip(세션 id): 두뇌가 Codex 엔진으로 직접 돌린 세션·보조 호출 — 작업에 이미 기록이 있어 따로 적지 않는다
+  const skipped = (id) => { try { return !!skip(id); } catch { return false; } };
   let state = { files: {} };
   try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); state.files ??= {}; } catch { /* 처음 */ }
   const save = () => { if (stateFile) try { fs.writeFileSync(stateFile, JSON.stringify(state)); } catch { /* 다음에 */ } };
@@ -289,7 +292,7 @@ export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () =
         await new Promise((r) => setImmediate(r));
         let s;
         try { s = await parseRolloutFile(f); } catch { continue; }
-        if (!s.id) { state.files[key] = { mtime, size, seen: 0 }; continue; }
+        if (!s.id || skipped(s.id)) { state.files[key] = { mtime, size, seen: 0 }; continue; }
         const seen = prev?.seen ?? 0;
         try {
           const n = isExecCall(s) ? await call(s, f, seen, idx) : await session(s, f, prev ? seen : null, idx, names);
@@ -351,7 +354,7 @@ export function createCodexLog({ store, home = CODEX_HOME, stateFile, now = () =
       // 끝까지 읽었는데 마지막 줄에 줄바꿈이 없으면 그 줄도 넣어 본 모습으로 답한다 (확정 상태 c.s는 그대로 — 나중에 이어 붙어도 두 번 쌓이지 않게)
       const s = c.offset === st.size && c.carry.length ? foldRollout(structuredClone(c.s), c.carry.toString('utf8')) : c.s;
       c.seenEnd = Math.max(st.mtimeMs, Date.parse(s.end ?? 0) || 0);   // 만료 판정은 답한 모습(마지막 줄 포함)과 파일 시각으로
-      if (!s.id || isExecCall(s)) continue;
+      if (!s.id || isExecCall(s) || skipped(s.id)) continue;
       const at = Math.max(st.mtimeMs, Date.parse(s.end ?? 0) || 0);
       if (now() - at > activeMs) continue;
       out.push({ ...s, paths: s.paths.slice(-60), title: names.get(s.id) ?? clip(s.prompts.at(-1)?.text, 40), mtime: at });

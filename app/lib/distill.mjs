@@ -1,6 +1,7 @@
 // 기억 카드 후보 뽑기: 그날의 주인 말·검수 판정·세션 지시(+ 거기 링크된 작업·결정)를 읽기만 하는 세션이 읽고,
 // 다음에도 다시 쓸 "판단 기준"만 규칙 한 줄 후보로 돌려준다. 사람이 결재해야 카드가 된다.
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
+import { auxEngine, auxOnce } from './engines/auxcall.mjs';
 import { ASK_MODEL } from './ask.mjs';
 
 const MAX = 5;
@@ -41,13 +42,17 @@ export function parseCandidates(text) {
 }
 
 // files: 그날 기억 파일(보관함 기준 경로), cards: 지금 쓰는 카드 규칙들, scopes: "부서" 또는 "부서/하위" 목록
-export function createDistill({ root, queryFn = sdkQuery }) {
+export function createDistill({ root, queryFn = sdkQuery, engines = null, engineOf = () => 'claude' }) {
   let busy = false;
   return async function distill({ date, files, cards, scopes }) {
     if (busy) throw Object.assign(new Error('이미 후보를 뽑는 중'), { status: 409 });
     busy = true;
     let text = '';
+    const cli = auxEngine(engines, engineOf);
     try {
+      if (cli) {
+        text = String((await auxOnce(cli, { prompt: PROMPT({ date, files, cards, depts: scopes.join(', ') }), system: '# SYNAPSE BRAIN 기억 카드 후보 뽑기\n파일은 읽기만 한다. 답은 요청한 JSON만.', cwd: root, addDirs: [root], ms: 240_000 })).text).trim();
+      } else {
       const it = queryFn({
         prompt: PROMPT({ date, files, cards, depts: scopes.join(', ') }),
         options: {
@@ -68,6 +73,7 @@ export function createDistill({ root, queryFn = sdkQuery }) {
           const t = m.message.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
           if (t) text = t;
         } else if (m.type === 'result' && typeof m.result === 'string' && m.result.trim()) text = m.result.trim();
+      }
       }
     } finally {
       busy = false;

@@ -1,7 +1,7 @@
 // 프로세스 보드 #/board — 상태 열 4개(+ 완료). 주소 ?s=검수 면 그 열로 (편의성 고도화 3.9)
 //   좁은 영역(720px 아래)은 상태 탭 + 세로 목록, 넓으면 그 열로 옮겨 한 번 반짝
 import { useEffect, useRef, useState } from 'react';
-import { DeptTag, StatusTag } from './TaskBits.jsx';
+import { DeptTag, EngineBadge, StatusTag, engineOfTask } from './TaskBits.jsx';
 import { shortTime, taskLine, useWidth } from './util.js';
 import { workingIds } from './useSessions.js';
 
@@ -39,7 +39,7 @@ export function BoardView({ ctx, dept }) {
   const card = (t) => (
     <button key={t.id} className={`card ${t.runtime.phase === '실행' || working.has(t.id) ? 'live' : ''} ${ctx.pendingByTask[t.id] ? 'decide' : ''}`} onClick={(e) => ctx.pick(t.id, e)} onAuxClick={(e) => ctx.pick(t.id, e)} aria-current={ctx.route.panel === t.id || undefined}>
       <div className="card-top"><span>{t.id}</span><span className="grow" /><span>{shortTime(t.updated)}</span></div>
-      <div className="card-title">{t.title}</div>
+      <div className="card-title">{t.title}<EngineBadge engine={engineOfTask(t)} /></div>
       {taskLine(t, ctx.live) && <div className="card-body">{taskLine(t, ctx.live)}</div>}
       <div className="card-foot"><DeptTag name={t.dept} color={ctx.deptColor[t.dept]} /><StatusTag task={working.has(t.id) ? { ...t, live: true } : t} pending={ctx.pendingByTask[t.id]} /></div>
     </button>

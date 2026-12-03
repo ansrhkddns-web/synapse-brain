@@ -10,6 +10,7 @@
 //   3. 상태    기억/배움-상태.json  { items: {L-…: {status: 제안|스킬|버림, decision, job(스킬관리부 작업), skill, at}}, runs: {extract, propose} }
 // 파일은 서버만 쓴다. 기존 줄은 고치지 않고 덧붙이기만 한다.
 import fs from 'node:fs';
+import { auxEngine, auxOnce } from './engines/auxcall.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
@@ -119,8 +120,10 @@ export function listSkills(dir = SKILLS_DIR) {
 }
 
 // ── 읽기만 하는 세션 (배움 뽑기 · 스킬 묶기 공용)
-async function readOnly(queryFn, root, prompt, title) {
+async function readOnly(queryFn, root, prompt, title, cli = null) {
   let text = '';
+  // 기본 엔진이 Codex·agy면 그 엔진으로 (읽기만, 4분)
+  if (cli) return String((await auxOnce(cli, { prompt, system: `# SYNAPSE BRAIN ${title}\n파일은 읽기만 한다. 답은 요청한 JSON만.`, cwd: root, addDirs: [root], ms: 240_000 })).text).trim();
   const it = queryFn({
     prompt,
     options: {
@@ -227,7 +230,8 @@ export function skillInstruction(p, lessons, note) {
   ].filter((x) => x != null).join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
-export function createLearn({ root, queryFn = sdkQuery, skillsDir = SKILLS_DIR, now = () => new Date() }) {
+// engines·engineOf: 배움 뽑기는 기본 엔진으로. 스킬 묶기(propose)는 Claude Code 스킬을 만드는 일이라 늘 Claude
+export function createLearn({ root, queryFn = sdkQuery, skillsDir = SKILLS_DIR, now = () => new Date(), engines = null, engineOf = () => 'claude' }) {
   let busy = null;
   const guard = async (what, fn) => {
     if (busy) throw Object.assign(new Error(`이미 ${busy} 중`), { status: 409 });
@@ -244,7 +248,7 @@ export function createLearn({ root, queryFn = sdkQuery, skillsDir = SKILLS_DIR, 
       if (!files.length) { writeState(root, s); return { date, added: [] }; }
       const known = readLessons(root, { days: 30 }).map((l) => l.text).slice(0, 80);
       const skills = listSkills(skillsDir).map((x) => x.name).join(', ');
-      const text = await readOnly(queryFn, root, EXTRACT_PROMPT({ date, files, known, scopes: scopes.join(', '), skills }), '배움 뽑기');
+      const text = await readOnly(queryFn, root, EXTRACT_PROMPT({ date, files, known, scopes: scopes.join(', '), skills }), '배움 뽑기', auxEngine(engines, engineOf));
       const added = [];
       for (const x of parseExtracted(text)) added.push(addLesson(root, { ...x, by: '추출', now: now() }));
       writeState(root, { ...readState(root), runs: { ...readState(root).runs, extract: stampOf(now()) } });

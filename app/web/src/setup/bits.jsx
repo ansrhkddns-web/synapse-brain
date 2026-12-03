@@ -9,7 +9,18 @@ export const STEPS = ['start', 'ai', 'chief', 'depts', 'finish'];
 export const STEP_NAMES = { start: '시작', ai: 'AI 연결', chief: '관제실', depts: '부서', finish: '마무리' };
 export const NAME_BAD = /[\\/:*?"<>|#[\]]/;   // 서버 store.mjs의 것과 같다
 export const COLORS = ['#e06c75', '#be5046', '#e0703a', '#d19a66', '#e5c07b', '#c9a227', '#a3be8c', '#3ab07a', '#56b6c2', '#61afef', '#7c6cf0', '#c678dd'];
-export const MODEL_RE = /^claude-[a-z0-9.-]{3,60}$/;
+// 엔진별 모델 이름 규칙 — 서버 lib/engines/models.mjs의 MODEL_RULES와 같은 내용 (멀티엔진 설계서 4.2, 시험이 원문을 비교한다)
+export const MODEL_RULES = {
+  claude: { re: /^claude-[a-z0-9.-]{3,60}$/,              hint: 'claude-로 시작하는 영문·숫자·점·빼기 3~60자', placeholder: 'claude-…' },
+  codex:  { re: /^(?!claude-)[a-z0-9][a-z0-9._-]{1,60}$/, hint: '영문 소문자·숫자·점·빼기 2~61자 (예: gpt-…)', placeholder: 'gpt-…' },
+  agy:    { re: /^(?!claude-(?![a-z0-9.-]*-(?:low|medium|high|xhigh|max)$))[a-z0-9][a-z0-9._:/-]{1,80}$/, hint: '`agy models`에 나오는 이름 그대로',           placeholder: '모델 이름' },
+};
+export const modelOk = (engine, id) => !!MODEL_RULES[engine]?.re.test(String(id ?? ''));
+export const modelHint = (engine) => MODEL_RULES[engine]?.hint ?? '';
+export const engineOfModel = (id) => (MODEL_RULES.claude.re.test(id) ? 'claude' : null);   // 옛 문서 판별용
+export const MODEL_RE = MODEL_RULES.claude.re;   // 옛 이름 (Claude 규칙)
+export const ENGINE_IDS = ['claude', 'codex', 'agy'];   // 이 순서가 추천 순서다
+export const ENGINE_LABEL = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
 export const FIXED_ORDER = { 비서실: 1, 경영지원실: 90, 자원관리부: 97, 비정규직: 99 };
 const ROLE_HEADS = { duties: ['맡는 일', '하는 일'], steps: ['일하는 순서'], rules: ['지킬 것'], report: ['결과 보고'] };
 

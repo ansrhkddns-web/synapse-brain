@@ -14,7 +14,7 @@ const TASK_ID = /\bW-\d{6}-\d{3}\b/g;
 const WIN_PATH = /[A-Za-z]:[\\/][^"'`\n\r|<>*?;]+/g;
 const SESSION_ARG = /--(?:resume|session-id)[= ]"?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 const PROGRAM = /^(python|pythonw|ffmpeg|ffprobe|ollama|llama-server|whisper[^.]*|comfy[^.]*|node)\.exe$/i;
-const INTERNAL = /Claude-Data|OpenAI\\Codex|codex-runtimes|brain-demo|\\npm-cache\\|vite(\.js)?\b|\\usage\.ps1/i;
+const INTERNAL = /Claude-Data|OpenAI\\Codex|codex-runtimes|\\agy\\bin\\|brain-demo|\\npm-cache\\|vite(\.js)?\b|\\usage\.ps1/i;
 
 const norm = (s) => String(s).replace(/\//g, '\\').replace(/[\\\s.,)]+$/, '').toLowerCase();
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };

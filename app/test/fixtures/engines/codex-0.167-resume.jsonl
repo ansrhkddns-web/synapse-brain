@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a23a2f-6d6a-75c1-93b4-0e2a2bcd8eff"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"작별을 기록하겠습니다."}}
+{"type":"item.started","item":{"id":"item_3","type":"mcp_tool_call","server":"brain","tool":"log_progress","arguments":{"text":"작별"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"mcp_tool_call","server":"brain","tool":"log_progress","arguments":{"text":"작별"},"result":{"content":[{"type":"text","text":"기록함"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"안녕히 가세요, 다음에 또 뵙겠습니다!"}}
+{"type":"turn.completed","usage":{"input_tokens":162645,"cached_input_tokens":144768,"cache_write_input_tokens":0,"output_tokens":138,"reasoning_output_tokens":0}}

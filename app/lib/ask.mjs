@@ -1,6 +1,7 @@
 // 기억에 질문하기: 보관함과 부서 작업 폴더(참고 문서)를 읽기만 하는 세션 하나를 띄워 답을 받는다.
 // 쓰기·명령·웹은 막고(Read·Grep·Glob만), 답에 근거 문서를 [[ID]] 또는 `절대 경로`로 달게 한다.
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
+import { auxEngine, auxOnce } from './engines/auxcall.mjs';
 
 export const ASK_MODEL = 'claude-sonnet-5-5';   // 찾아 읽고 요약하는 일이라 빠른 모델
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
@@ -17,7 +18,8 @@ const SYSTEM = (root, roots) => [
 ].join('\n');
 
 // roots: () => 참고 폴더 절대 경로 목록, resolve: (경로 글자) => 지도 점 id | null, find: ([[이름]]) => 지도 점 id | null
-export function createAsk({ root, roots = () => [], resolve = () => null, find = () => null, queryFn = sdkQuery }) {
+// engines·engineOf: 기본 엔진이 Codex·agy면 그 엔진으로 (읽기만, 3분). 없으면 Claude 그대로
+export function createAsk({ root, roots = () => [], resolve = () => null, find = () => null, queryFn = sdkQuery, engines = null, engineOf = () => 'claude' }) {
   let busy = false;
   return async function ask(question) {
     const q = String(question ?? '').trim();
@@ -29,7 +31,14 @@ export function createAsk({ root, roots = () => [], resolve = () => null, find =
     let answer = '';
     let turns = 0;
     let cost = 0;
+    const cli = auxEngine(engines, engineOf);
     try {
+      if (cli) {
+        const r = await auxOnce(cli, { prompt: q, system: SYSTEM(root, dirs), cwd: root, addDirs: [root, ...dirs], ms: 180_000 });
+        answer = String(r.text).trim();
+        turns = 1;
+        cost = r.cost ?? null;
+      } else {
       const it = queryFn({
         prompt: q,
         options: {
@@ -56,6 +65,7 @@ export function createAsk({ root, roots = () => [], resolve = () => null, find =
           cost = m.total_cost_usd ?? 0;
         }
       }
+      }
     } finally {
       busy = false;
     }
@@ -69,6 +79,6 @@ export function createAsk({ root, roots = () => [], resolve = () => null, find =
       return id === name.trim() ? all : `[[${id}|${label ? label.slice(1) : name.trim()}]]`;
     });
     for (const m of answer.matchAll(/`([^`\n]{3,240})`/g)) { const id = resolve(m[1]); if (id) { sources.add(id); refs[m[1]] = id; } }
-    return { question: q, answer: answer || '답을 받지 못했다', refs, sources: [...sources], ms: Date.now() - started, turns, cost };
+    return { question: q, answer: answer || '답을 받지 못했다', refs, sources: [...sources], ms: Date.now() - started, turns, cost, ...(cli ? { engine: cli.id } : {}) };
   };
 }

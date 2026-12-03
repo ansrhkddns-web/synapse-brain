@@ -118,6 +118,12 @@ test('T1 처음 실행 판정: fresh → existing(파일 안 만듦), resume →
   assert.equal(s.firstRun, false);
   assert.equal(s.records, 1);
   assert.equal(fs.existsSync(path.join(setupDir, 'setup.json')), false);
+  // 쓰던 보관함에서 세팅을 열어 단계를 옮겨도 처음 실행으로 바뀌지 않는다 (첫 화면이 세팅으로 넘어가던 일)
+  setup.patchState({ step: 'ai' });
+  assert.equal(setup.status().mode, 'existing');
+  assert.equal(setup.status().firstRun, false);
+  setup.complete();
+  assert.equal(setup.status().mode, 'done');
 
   const b = boot();
   b.setup.patchState({ step: 'ai' });

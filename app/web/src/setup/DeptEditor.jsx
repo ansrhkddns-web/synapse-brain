@@ -1,17 +1,20 @@
 // 부서 편집 칸: 기본 · 역할 · 더 보기 (설계서 7.5 ② 다듬기)
 import { useState } from 'react';
 import { Icon } from '../icons.jsx';
-import { COLORS, Fold, Lines, MODEL_RE, NAME_BAD, blockedDir, composeRole, emptyRole, parseRole } from './bits.jsx';
+import { COLORS, ENGINE_IDS, ENGINE_LABEL, Fold, Lines, MODEL_RULES, NAME_BAD, blockedDir, composeRole, emptyRole, modelOk, parseRole } from './bits.jsx';
 import { FolderPicker } from './FolderPicker.jsx';
 
-const MODELS = [
+// 서버가 옛 판이라 엔진별 모델 목록을 안 줄 때만 쓰는 Claude 후보 (원본은 /api/setup/ai 의 engines[].models)
+const FALLBACK_MODELS = [
   { id: 'claude-opus-5-5', label: 'Opus' },
   { id: 'claude-sonnet-5-5', label: 'Sonnet' },
 ];
+const engName = (id, engines) => engines?.find((e) => e.id === id)?.label ?? ENGINE_LABEL[id] ?? id;
+const okModel = (engine, id) => (MODEL_RULES[engine] ? modelOk(engine, id) : !!String(id ?? '').trim());
 export const TAG = { new: '새로', edit: '고침', keep: '그대로', off: '쓰지 않음' };
 
 // 화면에서 보는 검사: 이름·색·모델·경로 모양 (나머지는 계획에서 서버가 본다)
-export function deptProblems(d, all) {
+export function deptProblems(d, all, defaultEngine = 'claude', engines = null) {
   const out = [];
   const name = String(d.name ?? '');
   if (!name.trim()) out.push('이름이 비었어요');
@@ -22,14 +25,17 @@ export function deptProblems(d, all) {
     if (all.filter((x) => x.name === name).length > 1) out.push('같은 이름의 부서가 있어요');
   }
   if (!/^#[0-9a-fA-F]{6}$/.test(d.color ?? '')) out.push('색을 골라 주세요');
-  if (d.model != null && !MODEL_RE.test(d.model)) out.push('모델 이름이 claude-로 시작하지 않아요');
+  const eng = d.engine ?? defaultEngine ?? 'claude';
+  if (d.engine != null && !ENGINE_IDS.includes(d.engine) && !engines?.some((e) => e.id === d.engine)) out.push('엔진 이름이 이상해요');
+  else if (d.model != null && !okModel(eng, d.model)) out.push(`모델 이름이 ${engName(eng, engines)}에 맞지 않아요`);
   const wd = blockedDir(d.workdir);
   if (!String(d.workdir ?? '').trim()) out.push('작업 폴더가 비었어요');
   else if (wd) out.push(`작업 폴더: ${wd}`);
   return out;
 }
 
-export function DeptEditor({ dept: d, all, protect, colors = COLORS, brain, workRoot, defaultModel, existingUnits = [], onChange, notice = null, head = null }) {
+//   engines: /api/setup/ai 의 engines (없으면 Claude만) · defaultEngine: 기본 엔진 id · defaultModel: { 엔진 id: 기본 모델 } (옛 호출의 문자열은 { claude: 문자열 })
+export function DeptEditor({ dept: d, all, protect, colors = COLORS, brain, workRoot, engines = null, defaultEngine = 'claude', defaultModel, existingUnits = [], onChange, notice = null, head = null }) {
   const [tab, setTab] = useState('base');
   const [picker, setPicker] = useState(null);     // 'workdir' | 'match'
   const [textErr, setTextErr] = useState(null);
@@ -40,9 +46,26 @@ export function DeptEditor({ dept: d, all, protect, colors = COLORS, brain, work
   const textMode = d._mode === 'text';
   const setRole = (k, v) => onChange({ role: { ...role, [k]: v } });
   const used = new Set(all.filter((x) => x !== d).map((x) => (x.color ?? '').toLowerCase()));
+  const defModels = typeof defaultModel === 'string' ? { claude: defaultModel } : (defaultModel ?? {});
+  const engList = engines?.length ? engines : [{ id: 'claude', label: 'Claude' }];
+  const eng = d.engine ?? defaultEngine ?? 'claude';
+  const engInfo = engList.find((e) => e.id === eng) ?? null;
+  const MODELS = (() => {
+    const xs = (engInfo?.models ?? []).filter((m) => m.id != null).map((m) => ({ id: m.id, label: m.label?.split(' — ')[0] ?? m.id }));
+    return xs.length ? xs : eng === 'claude' ? FALLBACK_MODELS : [];
+  })();
   const modelKey = d.model == null ? 'default' : MODELS.some((m) => m.id === d.model) ? d.model : 'custom';
   const [customModel, setCustomModel] = useState(modelKey === 'custom' ? d.model : '');
-  const problems = deptProblems(d, all);
+  const problems = deptProblems(d, all, defaultEngine, engines);
+  const defModelText = defModels[eng] ?? (eng === 'claude' ? null : `(${engName(eng, engList)} 설정의 기본 모델)`);
+  // 엔진을 바꾸면 지금 모델이 새 엔진 규칙에 안 맞을 때 「기본 모델 따름」으로 되돌린다 (설계서 6.3)
+  const pickEngine = (id) => {
+    const next = id ?? defaultEngine ?? 'claude';
+    const drop = d.model != null && !okModel(next, d.model);
+    if (drop) setCustomModel('');
+    onChange({ engine: id, ...(drop ? { model: null } : {}) });
+  };
+  const badEngine = d.engine != null && !!engines?.length && engInfo?.usable === false;
   const deptWork = `${brain ?? ''}\\부서작업\\${d.name || '<이름>'}`;
   const toText = () => { onChange({ _mode: 'text', body: composeRole(d.name, role) }); setTextErr(null); };
   const toFields = () => {
@@ -143,16 +166,44 @@ export function DeptEditor({ dept: d, all, protect, colors = COLORS, brain, work
               <div className="su-line-add"><button className="linkbtn" onClick={() => onChange({ units: [...(d.units ?? []), { name: '', summary: '' }] })}>+ 하위 항목 더하기</button></div>
             </div>
           </div>
+          {engList.length > 1 && (
+            <div className="su-field"><span>엔진</span>
+              <div className="su-choice">
+                <div className="seg sm" role="radiogroup" aria-label="엔진">
+                  <button className={d.engine == null ? 'on' : ''} onClick={() => pickEngine(null)}>기본 엔진 따름</button>
+                  {engList.map((e) => <button key={e.id} className={d.engine === e.id ? 'on' : ''} onClick={() => pickEngine(e.id)}
+                    title={e.usable === false ? (e.installed === false ? '이 PC에 설치 안 됨' : '이 PC에서 로그인 안 됨') : e.label}>{e.label ?? engName(e.id)}</button>)}
+                </div>
+              </div>
+              {d.engine == null && <span className="su-hint">지금 기본 엔진: {engName(defaultEngine ?? 'claude', engList)}</span>}
+              {badEngine && <div className="su-warn">이 PC에는 {engName(d.engine, engList)}가 로그인되어 있지 않아요 — 이 부서 작업은 오류로 멈춰요</div>}
+            </div>
+          )}
           <div className="su-field"><span>모델</span>
             <div className="su-choice">
+              {MODELS.length > 3 ? (
+                // 모델이 많으면(agy) 고르기 목록 — 버튼 줄이면 편집기가 가로로 넘친다
+                <select className="su-model-sel" aria-label="모델" value={modelKey === 'default' ? '\u0000default' : modelKey === 'custom' ? '\u0000custom' : modelKey}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === '\u0000default') onChange({ model: null });
+                    else if (v === '\u0000custom') onChange({ model: customModel || '' });
+                    else onChange({ model: v });
+                  }}>
+                  <option value={'\u0000default'}>기본 모델 따름</option>
+                  {MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  <option value={'\u0000custom'}>직접 입력…</option>
+                </select>
+              ) : (
               <div className="seg sm" role="radiogroup" aria-label="모델">
-                <button className={modelKey === 'default' ? 'on' : ''} onClick={() => onChange({ model: null })} title={defaultModel ?? ''}>기본 모델 따름</button>
+                <button className={modelKey === 'default' ? 'on' : ''} onClick={() => onChange({ model: null })} title={defModelText ?? ''}>기본 모델 따름</button>
                 {MODELS.map((m) => <button key={m.id} className={modelKey === m.id ? 'on' : ''} onClick={() => onChange({ model: m.id })}>{m.label}</button>)}
-                <button className={modelKey === 'custom' ? 'on' : ''} onClick={() => onChange({ model: customModel || 'claude-' })}>직접</button>
+                <button className={modelKey === 'custom' ? 'on' : ''} onClick={() => onChange({ model: customModel || (eng === 'claude' ? 'claude-' : '') })}>직접</button>
               </div>
-              {modelKey === 'custom' && <input className="su-input mono" value={d.model ?? ''} onChange={(e) => { setCustomModel(e.target.value.trim()); onChange({ model: e.target.value.trim() }); }} />}
+              )}
+              {modelKey === 'custom' && <input className="su-input mono" value={d.model ?? ''} placeholder={MODEL_RULES[eng]?.placeholder ?? '모델 이름'} onChange={(e) => { setCustomModel(e.target.value.trim()); onChange({ model: e.target.value.trim() }); }} />}
             </div>
-            {modelKey === 'default' && defaultModel && <span className="su-hint mono">지금 기본 모델: {defaultModel}</span>}
+            {modelKey === 'default' && defModelText && <span className="su-hint mono">지금 기본 모델: {defModelText}</span>}
           </div>
           <div className="su-field"><span>match 경로</span>
             <Lines mono value={d.match ?? []} max={200} onChange={(x) => onChange({ match: x })} add="+ 경로 더하기"

@@ -5,6 +5,7 @@ import { api, openSetup } from '../api.js';
 import { Icon } from '../icons.jsx';
 import { COLORS, Confirm, DiffLines, FIXED_ORDER, Foot, Fold, NAME_BAD, composeRole, emptyRole, errText } from './bits.jsx';
 import { DeptEditor, TAG, deptProblems } from './DeptEditor.jsx';
+import { normalizeAi } from './EngineCard.jsx';
 
 const TAIL = ['경영지원실', '자원관리부', '비정규직'];
 const WALKS = [['pick', '꾸러미 고르기'], ['edit', '부서 다듬기'], ['review', '확인·저장']];
@@ -28,7 +29,7 @@ const pickColor = (want, used, colors) => {
 
 function fromExisting(e) {
   return {
-    name: e.name, from: e.name, keep: true, summary: e.summary ?? '', route: e.route ?? '', color: e.color ?? COLORS[0], model: e.model ?? null,
+    name: e.name, from: e.name, keep: true, summary: e.summary ?? '', route: e.route ?? '', color: e.color ?? COLORS[0], model: e.model ?? null, engine: e.engine ?? null,
     workdir: e.workdir ?? '', match: e.match ?? [], role: { ...emptyRole(), ...(e.role ?? {}) }, body: e.body ?? '',
     units: (e.units ?? []).map((u) => ({ name: u.name, summary: u.summary ?? '' })), _mode: e.structured ? 'fields' : 'text', _packs: [],
   };
@@ -62,6 +63,7 @@ function toInput(d) {
   x.match = (d.match ?? []).map((s) => s.trim()).filter(Boolean);
   x.units = (d.units ?? []).filter((u) => u.name?.trim()).map((u) => ({ name: u.name.trim(), summary: u.summary ?? '' }));
   x.model = d.model ?? null;
+  x.engine = d.engine ?? null;
   if (d._mode === 'text') delete x.role; else delete x.body;
   if (!x.from) delete x.from;
   if (!x.preset) delete x.preset;
@@ -87,7 +89,8 @@ export function StepDepts({ w }) {
   const [sel, setSel] = useState(null);
   const [openPack, setOpenPack] = useState(null);
   const [ask, setAsk] = useState(null);
-  const [claudeOk, setClaudeOk] = useState(null);
+  const [claudeOk, setClaudeOk] = useState(null);   // 기본 엔진을 쓸 수 있나 (멀티엔진 설계서 7 — 제안은 기본 엔진으로)
+  const [eng, setEng] = useState({ engines: null, def: 'claude', label: 'Claude', models: {} });
   const [sugBusy, setSugBusy] = useState(false);
   const [sugErr, setSugErr] = useState(null);
   const [sugRole, setSugRole] = useState(null);
@@ -112,7 +115,13 @@ export function StepDepts({ w }) {
       setList(l);
       setSel(l[0]?.name ?? null);
     })();
-    api.setupAi().then((a) => { setClaudeOk(!!a.claude?.loggedIn); if (a.defaultModel) setDefaultModel(a.defaultModel); }).catch(() => setClaudeOk(null));
+    api.setupAi().then((a) => {
+      const n = normalizeAi(a);
+      setClaudeOk(n.multi ? !!n.defEngine?.usable : !!a.claude?.loggedIn);
+      if (a.defaultModel) setDefaultModel(a.defaultModel);
+      const models = Object.fromEntries(n.engines.filter((e) => e.id !== 'claude' && e.model).map((e) => [e.id, e.model]));
+      setEng({ engines: n.multi ? n.engines : null, def: n.def, label: n.defEngine?.label ?? 'Claude', models });
+    }).catch(() => setClaudeOk(null));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 바뀔 때마다 draft.depts로 (늦춰 저장)
@@ -235,7 +244,7 @@ export function StepDepts({ w }) {
     [mid[i], mid[j]] = [mid[j], mid[i]];
     commit([...list.filter((d) => d.name === '비서실'), ...mid, ...list.filter((d) => TAIL.includes(d.name))]);
   };
-  const problems = active.flatMap((d) => deptProblems(d, active).map((p) => `${d.name || '(이름 없음)'}: ${p}`));
+  const problems = active.flatMap((d) => deptProblems(d, active, eng.def, eng.engines).map((p) => `${d.name || '(이름 없음)'}: ${p}`));
 
   // ── 확인·저장 ──
   const [createDirs, setCreateDirs] = useState(true);
@@ -340,9 +349,9 @@ export function StepDepts({ w }) {
       </div>
 
       <section className="su-card">
-        <h2 className="su-h2">말로 설명해서 제안받기 <span className="muted">— Claude 로그인 필요</span></h2>
+        <h2 className="su-h2">말로 설명해서 제안받기 <span className="muted">— {eng.label} 로그인 필요</span></h2>
         {claudeOk === false ? (
-          <div className="su-hint">2단계에서 Claude에 로그인하면 쓸 수 있어요 · <button className="linkbtn" onClick={() => (w.only ? openSetup('ai') : w.go('ai'))}>AI 연결로 가기</button></div>
+          <div className="su-hint">2단계에서 {eng.label}에 로그인하면 쓸 수 있어요 · <button className="linkbtn" onClick={() => (w.only ? openSetup('ai') : w.go('ai'))}>AI 연결로 가기</button></div>
         ) : (<>
           <textarea className="su-input su-area" value={about} maxLength={2000} placeholder="예: 유튜브 요리 채널을 혼자 운영하고 주 2회 올려요. 협찬 메일 답장과 정산도 직접 합니다."
             onChange={(e) => { setAbout(e.target.value); persist({ about: e.target.value }); }} />
@@ -355,7 +364,7 @@ export function StepDepts({ w }) {
         {sugErr && <div className="su-warn">{sugErr}</div>}
         {suggestion && (
           <div className="su-sug">
-            <div className="su-hint">Claude의 제안이에요. 체크한 부서만 들어갑니다. 넣은 뒤에도 고칠 수 있어요.</div>
+            <div className="su-hint">{eng.label}의 제안이에요. 체크한 부서만 들어갑니다. 넣은 뒤에도 고칠 수 있어요.</div>
             {suggestion.note && <div className="su-quote">{suggestion.note}</div>}
             {suggestion.depts.length === 0 && <div className="su-hint">제안된 부서가 없어요.</div>}
             {suggestion.depts.map((s) => (
@@ -445,6 +454,7 @@ export function StepDepts({ w }) {
                 <span className="mono faint">{d._order == null ? '--' : String(d._order).padStart(2, '0')}</span>
                 <span className="dot" style={{ '--c': d.color }} />
                 <span className="su-item-name">{d.name || '(이름 없음)'}</span>
+                {d.engine && d.engine !== eng.def && <span className="su-hint">{eng.engines?.find((e) => e.id === d.engine)?.label ?? d.engine}</span>}
                 {protect[d.name]?.level === 'lock' && <Icon name="lock" size={11} className="faint" />}
                 <span className={`su-tag t-${t}`}>{TAG[t]}</span>
               </button>
@@ -467,7 +477,7 @@ export function StepDepts({ w }) {
       <div className="su-card su-ed-card">
         {cur ? (
           <DeptEditor key={`${cur.from ?? 'new'}:${list.indexOf(list.find((d) => d.name === cur.name))}`} dept={cur} all={active} protect={curProt}
-            colors={colors} brain={brain} workRoot={workRoot} defaultModel={defaultModel}
+            colors={colors} brain={brain} workRoot={workRoot} engines={eng.engines} defaultEngine={eng.def} defaultModel={{ ...eng.models, ...(defaultModel ? { claude: defaultModel } : {}) }}
             existingUnits={(curEx?.units ?? []).map((u) => u.name)} onChange={update} head={editHead} notice={editNotice} />
         ) : <div className="su-hint">왼쪽에서 부서를 고르세요.</div>}
       </div>

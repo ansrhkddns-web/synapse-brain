@@ -475,6 +475,14 @@ function Fuel({ d, tokens, ctx }) {
   const daily = d.tokensDaily?.days ?? [];
   const last30 = daily.slice(-30);
   const dmax = niceMax(Math.max(1, ...last30.map((x) => x.total)));
+  // 연료계는 Claude Code 기록만 센다. 기록이 비었고 기본 엔진이 Claude가 아니면 그 엔진 토큰이 어디 보이는지 알린다 (멀티엔진 설계서 6.5)
+  const [engine, setEngine] = useState(null);
+  const empty = models.length === 0;
+  useEffect(() => {
+    if (!empty || engine) return;
+    api.setupStatus().then((st) => setEngine(st?.state?.engine ?? 'claude')).catch(() => setEngine('claude'));
+  }, [empty, engine]);
+  const ENGINE_NAMES = { codex: 'Codex', agy: 'Antigravity' };
   return (
     <button className="fuel" onClick={() => ctx.open('하위:자원관리부/PC사용량')}>
       <div className="fuel-big">
@@ -490,7 +498,7 @@ function Fuel({ d, tokens, ctx }) {
           </div>
         ))}
         {rest > 0 && <div className="fm"><span className="nm">그 밖</span><span className="bar"><i style={{ width: `${(rest / mmax) * 100}%` }} /></span><b className="mono">{tok(rest)}</b></div>}
-        {models.length === 0 && <div className="dt-empty">오늘 쓴 기록이 아직 없습니다</div>}
+        {empty && <div className="dt-empty">{ENGINE_NAMES[engine] ? `${ENGINE_NAMES[engine]} 토큰은 작업 카드에서 보여요` : '오늘 쓴 기록이 아직 없습니다'}</div>}
       </div>
       {last30.length < 3 ? (
         <div className="fuel-note faint">{d.tokensDaily?.since ? `${md(d.tokensDaily.since)}부터 날마다 기록 중 · 3일 쌓이면 그래프가 됩니다` : '날마다 기록을 시작합니다 · 3일 쌓이면 그래프가 됩니다'}</div>
@@ -693,7 +701,7 @@ export function Dashboard({ ctx, dept, narrow, live, range, setRange, toNow }) {
     kinds: <Tile key="k" title={`일의 종류 · ${rlabel}`} span={5}><Kinds d={d} ctx={ctx} deptColor={deptColor} /></Tile>,
     how: <Tile key="h" title={`처리 방식 · ${rlabel}`} aside={`끝낸 일 ${d.how.target}건 기준`} span={7}><How d={d} onFilter={pickFilter} /></Tile>,
     ahead: <Tile key="a" title={dept ? '열린 작업' : '해야 할 일 · 앞으로 14일'} aside={dept ? `열린 작업 ${d.ahead.counts.open}` : `남은 마감 ${d.ahead.counts.due} · 열린 작업 ${d.ahead.counts.open} · 기다리는 결정 ${d.ahead.counts.decisions}`} span={dept ? 12 : 8}><Ahead d={d} ctx={ctx} dept={dept} narrow={narrow} toNow={toNow} /></Tile>,
-    fuel: !dept && <Tile key="f" title="토큰 연료계" aside="Claude" span={4}><Fuel d={d} tokens={tokens} ctx={ctx} /></Tile>,
+    fuel: !dept && <Tile key="f" title="토큰 연료계" aside="Claude Code 기준" span={4}><Fuel d={d} tokens={tokens} ctx={ctx} /></Tile>,
     rhythm: <Tile key="rh" title={`하루 리듬 · ${rlabel}`} aside="칸 = 그 요일·시간의 내 지시" span={7}><Rhythm d={d} /></Tile>,
     aging: <Tile key="ag" title="열린 일의 나이" aside={`열린 작업 ${d.aging.total}${d.aging.medianAge != null ? ` · 중앙값 ${d.aging.medianAge}일` : ''}`} span={5}><Aging d={d} ctx={ctx} deptColor={deptColor} /></Tile>,
     intake: d.intake && <Tile key="in" title="일정 소화 · 최근 30일" aside="위 = 들어옴 · 아래 = 끝남" span={7}><Intake d={d} ctx={ctx} /></Tile>,

@@ -11,6 +11,11 @@ import { createSetup } from './lib/setup.mjs';
 import { createSetupAi } from './lib/setupai.mjs';
 import { createHookSetup } from './lib/hooksetup.mjs';
 import { mountSetup } from './lib/setuproutes.mjs';
+import { mountEngine } from './lib/engineroutes.mjs';
+import { createEngines } from './lib/engines/index.mjs';
+import { createRunlog, engineOfSession } from './lib/runlog.mjs';
+import { createVaultGuard } from './lib/vaultguard.mjs';
+import { systemTrash } from './lib/setup.mjs';
 import { createScheduler } from './lib/scheduler.mjs';
 import { parseSchedule, nextFor } from './lib/schedule.mjs';
 import { buildIndex, watchVault } from './lib/index.mjs';
@@ -65,14 +70,15 @@ const MIME = {
   '.woff2': 'font/woff2', '.json': 'application/json',
 };
 
-export function createServer({ root, runner: runnerOpts = {}, scheduler: schedulerOpts = {}, pipeline: pipelineOpts = {}, externalDir = EXTERNAL, port = 4747, notify = false, brainDir = path.dirname(root), setup: setupOpts = {} } = {}) {
+export function createServer({ root, runner: runnerOpts = {}, scheduler: schedulerOpts = {}, pipeline: pipelineOpts = {}, externalDir = EXTERNAL, port = 4747, notify = false, brainDir = path.dirname(root), setup: setupOpts = {}, engines: enginesOpt } = {}) {
   // 역링크·검색 색인은 파일이 바뀐 뒤 처음 쓸 때 다시 만든다
   let index = null;
   const getIndex = () => (index ??= buildIndex(root, store.files()));
   // 대시보드 자료(사건 장부·토큰 일별): 실제 보관함은 app/data/dash, 시험·데모 보관함은 그 안의 .data — 실제 기록과 섞이지 않게
   const dataDir = externalDir === EXTERNAL ? path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'dash') : path.join(root, '.data');
   const eventlog = createEventLog({ dir: dataDir });
-  const store = createStore(root, { onWrite: () => { index = null; }, onLog: (id, x) => { eventlog.append({ at: x.at, task: id, hm: x.hm, text: x.text }); } });
+  let guardRef = null;   // 보관함 보호 2선 (아래에서 만든다) — 서버가 쓴 파일은 엔진 탓이 아니다
+  const store = createStore(root, { onWrite: (rel) => { index = null; guardRef?.noteServerWrite(rel); }, onLog: (id, x) => { eventlog.append({ at: x.at, task: id, hm: x.hm, text: x.text }); } });
   const clients = new Set();
   const emit = (event, data) => {
     const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -86,8 +92,31 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   const setupDir = externalDir === EXTERNAL ? path.join(APP_DIR, 'data') : path.join(root, '.data');
   const { hooks: hookOpts, ...setupRest } = setupOpts;
   const setup = createSetup({ root, brainDir, setupDir, store, ...setupRest });
+  // 멀티 엔진: 실행 폴더·대화 기록·토큰 장부는 setup.json 옆(<data>/runs). 엔진 모음은 시험이 engines로 넣을 수 있고,
+  //   가짜 Claude(runner.queryFn)로 도는 시험에서 engines를 주지 않으면 예전처럼 Claude만 (실제 Codex·agy를 부르지 않는다)
+  const runlog = createRunlog({ dir: setupDir });
+  const engState = () => setup.readState();
+  const engines = enginesOpt !== undefined ? enginesOpt : runnerOpts.queryFn ? null : createEngines({
+    appDir: APP_DIR,
+    agyVerifiedAt: () => engState().engines?.agy?.verifiedAt ?? null,
+    onOnceThread: (sid) => runlog.noteOnce('codex', sid),
+  });
+  const vaultguard = engines ? createVaultGuard({ store, dataDir: setupDir, trash: setupRest.trash ?? systemTrash({ brainDir }), emit }) : null;
+  guardRef = vaultguard;
+  vaultguard?.cleanup().catch(() => {});
+  let listenPort = null;
   // 부서 문서에 model이 없으면 처음 세팅에서 고른 기본 모델 (runner가 늦게 읽는다)
-  const runner = createRunner({ store, emit, defaultModel: () => setup.readState().defaultModel ?? DEFAULT_MODEL, ...runnerOpts });
+  const runner = createRunner({
+    store, emit, defaultModel: () => setup.readState().defaultModel ?? DEFAULT_MODEL,
+    engines,
+    engineOf: () => engState().engine ?? 'claude',
+    engineModel: (id) => engState().engines?.[id]?.model ?? null,
+    engineAccess: (id) => engState().engines?.[id]?.access ?? 'workspace',
+    runlog, vaultguard,
+    brainUrl: () => (listenPort ? `http://127.0.0.1:${listenPort}` : null),
+    mcpServer: { command: process.execPath, args: [path.join(APP_DIR, 'scripts', 'brain-mcp.mjs')] },
+    ...runnerOpts,
+  });
   // 대시보드 집계 (tokenlog는 아래에서 만들어 나중에 붙인다)
   const dashLog = { read: () => tokenlog?.read?.() ?? null };
   const dash = createDash({ store, root, tokenlog: dashLog, eventlog });
@@ -115,7 +144,10 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
     // 두뇌 세션이 없으면 바깥에서 도는 일의 신호를 본다
     const rt = runner.runtime(t.id);
     const ext = rt.phase == null ? external.runtime(t.id) : null;
-    return { ...t, runtime: ext ? { ...rt, ...ext } : rt, next: next ? stamp(next) : null, repeat: rule?.kind === 'repeat' };
+    // 엔진: 실행 중이면 그 엔진, 아니면 세션 접두사 (Claude는 'claude')
+    const engine = rt.engine ?? (t.session ? engineOfSession(t.session) : null);
+    const rt2 = { ...rt, engine, lastRun: rt.lastRun ? { engine: engine ?? 'claude', ...rt.lastRun } : null };
+    return { ...t, runtime: ext ? { ...rt2, ...ext } : rt2, next: next ? stamp(next) : null, repeat: rule?.kind === 'repeat' };
   };
 
   // 기억 쌓기 (주인 말·검수 판정). 기록이 실패해도 본래 일은 그대로 끝낸다
@@ -190,14 +222,17 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   // 대화 기록 파서의 도구 객체 → 예전 모양(원이름 목록) + toolDetails
   const withNames = (m) => ({ ...m, tools: m.tools.map((t) => t.name), toolDetails: m.tools });
   const outsideRead = (sid) => (sid ? transcript.read(sid, { transcriptPath: hooks.get(sid)?.transcript ?? null }) : null);
+  // Codex·agy 세션(접두사 codex:·agy:)은 SDK 기록이 없다 — 서버가 적은 대화 기록(runlog)을 읽는다
+  const cliSession = (data) => !!data.session && engineOfSession(data.session) !== 'claude';
   const brainMessages = async (data) => {
-    if (!data.session) return [];
+    if (!data.session || cliSession(data)) return [];
     try { return await getSessionMessages(data.session, { dir: store.dept(data.dept).workdir }); } catch { return []; }
   };
   route('GET', '/api/tasks/([^/]+)/messages', async (_req, [id]) => {
     if (id.startsWith('cc:')) return (outsideRead(id.slice(3))?.messages ?? []).map(withNames);
     const { data } = store.readTask(id);
     if (isTracked(data)) return (outsideRead(sessionOf(data))?.messages ?? []).map(withNames);
+    if (cliSession(data)) return runlog.read(id);
     const msgs = await brainMessages(data);
     return msgs.flatMap((m) => {
       const content = m.message?.content;
@@ -216,6 +251,7 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
     else {
       data = store.readTask(id).data;
       if (isTracked(data)) { r = outsideRead(sessionOf(data)); source = '바깥'; }
+      else if (cliSession(data)) { r = runlog.evidence(id); source = '두뇌'; }
       else if (data.session) {
         const msgs = await brainMessages(data);
         r = { ...transcript.parse(msgs.map((m) => JSON.stringify({ ...m, type: m.type, timestamp: m.timestamp ?? null })).join('\n')), folded: 0 };
@@ -412,7 +448,9 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   route('GET', '/api/graph', () => timed('지도 만들기', () => getIndex().graph()));
 
   // ── 기억 카드: 그날 기록에서 규칙 후보 뽑기 → 결재(kind 기억) → 승인하면 카드 → 세션 지시문에 붙음
-  const distill = createDistill({ root, ...(runnerOpts.queryFn ? { queryFn: runnerOpts.queryFn } : {}) });
+  // 보조 기능은 기본 엔진으로 (Codex·agy면 그 엔진의 읽기만 호출, Claude면 지금 그대로)
+  const auxOf = () => engState().engine ?? 'claude';
+  const distill = createDistill({ root, ...(runnerOpts.queryFn ? { queryFn: runnerOpts.queryFn } : {}), engines, engineOf: auxOf });
   const CARD_OPTIONS = ['기억한다', '고쳐서 기억한다 (메모에 고친 문장)', '버린다'];
   // 기억 기록(주인말·검수판정·세션지시)을 항목으로: 날짜별 + 링크한 문서의 이름·상태 (name이 있으면 그 파일 하나)
   route('GET', '/api/memory', (req) => {
@@ -496,7 +534,7 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   });
 
   // ── 배움 → 스킬 (lib/learn.mjs): 일하다 알게 된 것을 모으고(세션·저녁 추출·사람), 모이면 "스킬로 만들까요?" 결재 → 스킬관리부가 SKILL.md를 쓴다
-  const learn = createLearn({ root, ...(runnerOpts.queryFn ? { queryFn: runnerOpts.queryFn } : {}), ...(runnerOpts.skillsDir ? { skillsDir: runnerOpts.skillsDir } : {}) });
+  const learn = createLearn({ root, ...(runnerOpts.queryFn ? { queryFn: runnerOpts.queryFn } : {}), ...(runnerOpts.skillsDir ? { skillsDir: runnerOpts.skillsDir } : {}), engines, engineOf: auxOf });
   const learnScopes = () => store.depts().flatMap((d) => [d.name, ...store.units(d.name).map((u) => `${d.name}/${u.name}`)]);
   const pendingSkills = () => store.listDecisions().filter((x) => x.kind === '스킬' && x.status === '대기');
   route('GET', '/api/learn', () => ({
@@ -525,7 +563,12 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
     emit('task', { id: null });
     return { ok: true };
   });
+  // 스킬 묶기는 Claude Code 스킬(SKILL.md)을 만드는 일이라 늘 Claude — 엔진 모음이 있고 Claude 로그인이 없으면 막는다
   async function proposeSkills() {
+    if (engines?.has('claude')) {
+      const c = await engines.detect('claude').catch(() => null);
+      if (c && c.loggedIn === false) throw new StoreError('스킬 만들기는 Claude Code가 있어야 해요', 409);
+    }
     const { proposals, open } = await learn.propose();
     if (!proposals.length) return { count: 0, task: null, open: open.length };
     const date = stamp(new Date()).slice(0, 10);
@@ -577,6 +620,11 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
     const day = stamp(t).slice(0, 10);
     const { runs } = learnState(root);
     if (t.getDay() === 0 || t.getDay() === 6 || stamp(t).slice(11) < '18:30' || String(runs.extract ?? '').startsWith(day) || learn.busy()) return;
+    // 기본 엔진(Codex·agy)을 지금 쓸 수 없으면 건너뛴다 (다음 10분에 다시 본다)
+    if (engines && auxOf() !== 'claude') {
+      const d = await engines.detect(auxOf()).catch(() => null);
+      if (!d || !(d.installed === true && d.loggedIn === true)) return;
+    }
     try {
       sessionWords(day);
       await learn.extract({ date: day, scopes: learnScopes() });
@@ -610,6 +658,7 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   // 기억에 질문하기: 읽기 전용 세션이 보관함·참고 폴더를 찾아 답하고, 근거 문서를 지도 점으로 돌려준다
   const ask = createAsk({
     root,
+    engines, engineOf: auxOf,
     roots: () => getIndex().syn().scans.map((s) => s.root),
     resolve: (t) => getIndex().syn().resolve(t),
     // [[이름]] → 지도 점: ID 그대로, 아니면 파일 이름·제목이 하나뿐인 점 (예: [[몬티]] → 하위:영상편집부/몬티)
@@ -672,7 +721,7 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
       .sort((a, b) => (b.exact - a.exact) || (Date.parse(b.h.lastAt) - Date.parse(a.h.lastAt)));
     return hits[0]?.task ?? null;
   };
-  const codex = externalDir === EXTERNAL ? createCodexLog({ store, stateFile: path.join(path.dirname(EXTERNAL), 'codex-state.json'), owner: (s) => codexOwner(s) }) : null;
+  const codex = externalDir === EXTERNAL ? createCodexLog({ store, stateFile: path.join(path.dirname(EXTERNAL), 'codex-state.json'), owner: (s) => codexOwner(s), skip: (sid) => runner.ownsSession('codex', sid) || runlog.isOnce('codex', sid) }) : null;
   let codexTimer = null, codexMore = null, codexOn = false;
   const codexAuto = {
     start: () => {
@@ -831,9 +880,16 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   });
 
   // 처음 세팅 (/api/setup/*)
-  const setupAi = createSetupAi({ appDir: APP_DIR, getModel: () => setup.readState().defaultModel, notifyStatus: () => notifier.status(), kpiCount: () => store.kpi().length, ...setupRest });
+  const setupAi = createSetupAi({
+    appDir: APP_DIR, getModel: () => setup.readState().defaultModel, notifyStatus: () => notifier.status(), kpiCount: () => store.kpi().length,
+    engines, engineOf: () => engState().engine ?? 'claude', engineModel: (id) => engState().engines?.[id]?.model ?? null,
+    onVerified: (id) => { try { setup.markVerified?.(id); } catch { /* 기록만 */ } },
+    ...setupRest,
+  });
   const hookSetup = createHookSetup(hookOpts);
-  mountSetup(route, { setup, setupAi, hookSetup, store, emit });
+  mountSetup(route, { setup, setupAi, hookSetup, store, emit, engines, root });
+  // Codex·agy 실행의 brain-mcp가 두뇌 도구를 부르는 창구
+  mountEngine(route, { runner });
 
   route('GET', '/api/events', (req, _m, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
@@ -896,7 +952,8 @@ export function createServer({ root, runner: runnerOpts = {}, scheduler: schedul
   return {
     store, runner, scheduler, external, pipeline, emit, today, learnAuto, codex, codexAuto, tokenlog,
     warm: () => getIndex().graph(),
-    listen: () => new Promise((resolve) => server.listen(port, HOST, () => resolve(server.address().port))),
+    runlog, engines, vaultguard,
+    listen: () => new Promise((resolve) => server.listen(port, HOST, () => { listenPort = server.address().port; resolve(listenPort); })),
     close: () => { scheduler.stop(); today.stop(); learnAuto.stop(); pipeline.close(); notifier.close(); monitor.stop(); external.close(); tokens.stop(); tokenlog.stop(); codexAuto.stop(); stopScan(); stopWatch(); for (const c of clients) c.end(); server.close(); },
   };
 }

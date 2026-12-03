@@ -256,3 +256,12 @@
 @media (prefers-reduced-motion: reduce) {
   .setup *, .su-modal * { transition: none !important; }
 }
+
+/* AI 연결 — 엔진 카드 (멀티엔진 설계서 6장). 배치만 정한다: 새 색·글로우·그림자 없음 */
+.setup .su-eng { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; min-width: 0; }
+.setup .su-eng .su-h2 { margin: 0; flex: 1; min-width: 0; }
+.setup .su-card > .su-eng + .su-row { border-top: 0; }
+.setup .su-model-sel { height: 28px; max-width: 260px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; }
+.setup .su-model-sel option { background: var(--surface-2); }
+.setup .su-caps { margin: 4px 0 0 16px; padding: 0 0 0 14px; display: grid; gap: 3px; font-size: 12px; color: var(--text-2); }
+.setup .su-caps li::marker { color: var(--faint); }
